@@ -1,67 +1,90 @@
-# Amazon Exporter for YNAB
+# Amazon Exporter for Actual Budget
 
-Chrome extension that matches your Amazon order history to your [YNAB](https://www.ynab.com/) transactions and enriches them with what you actually bought.
+Chrome extension that matches your **amazon.es** order history to your [Actual Budget](https://actualbudget.org/) transactions and enriches them with what you actually bought.
 
-Amazon transactions land in YNAB as an amount and the payee "Amazon" — nothing else. This extension fills the gap:
+Forked from [amazon-exporter-for-ynab](https://github.com/jparavisini/amazon-exporter-for-ynab) by Joe Paravisini and adapted to Actual Budget and Amazon Spain.
 
-- **Item-name memos.** Each matched charge gets a memo listing the order's items, with the Amazon order ID appended for easy lookup (`Echo Dot (5th Gen) [111-1234567-7654321]`).
-- **Refund attribution.** Refund credits are matched to YNAB inflows. A full-order refund lists the returned items; a partial refund names the single item whose price fits the amount, or falls back to listing the order's items. When the original purchase can be found, its category is noted (`→ was: Electronics`) so you know where to apply the refund.
-- **Per-item splits.** Multi-item charges can be turned into YNAB split transactions — one subtransaction per item at its price, plus a "Tax & shipping" remainder — so each item gets its own category. Splits are only proposed when the charge covers the whole order and every item price parsed; otherwise the transaction stays memo-only.
+Amazon charges land in Actual as an amount and an "Amazon" payee, nothing else. This extension fills the gap:
 
-Everything runs client-side in the extension. Your data goes to exactly two places: amazon.com (your existing login session) and api.ynab.com (via OAuth). No backend, no analytics, no third parties.
+- **Item-name notes.** Each matched charge gets notes listing the order's items, with the Amazon order ID appended for easy lookup: `Echo Dot (5th Gen) [402-1234567-7654321]`. Existing notes (for example, the ones bank sync writes) are kept after ours.
+- **Refund attribution.** Refund credits are matched to inflows. A full-order refund lists the returned items. A partial refund names the single item whose price fits the amount, or lists all of the order's items when no single item fits. When the original purchase can be found, its category is noted (`→ was: Electronics`) so you know where to apply the refund.
+- **Per-item splits.** Multi-item charges can be turned into split transactions: one subtransaction per item at its price, plus a "Shipping & other charges" remainder. Splits are only proposed when the charge covers the whole order and every item price was parsed. Otherwise the transaction only gets notes. Splits can be turned off in the popup.
 
-## How it works
+Everything runs in the extension. Your data goes to exactly two places: amazon.es (your existing login session) and your own actual-http-api server.
 
-1. Fetches `amazon.com/cpe/yourpayments/transactions` in the background service worker using your existing Amazon login cookies, paginating via the page's widget-form POST. Each entry is an actual card charge or refund credit (one per shipment, so split shipments match correctly) with its order ID.
-2. Fetches YNAB transactions over the same period (plus a 60-day lookback so refunds can find their original purchase) and matches each charge to an outflow — and each credit to an inflow — with the exact same amount, an Amazon-ish payee, an empty memo, and a date within -1 to +7 days. Digital orders are skipped.
-3. For matched orders, fetches the order details page and parses item names and prices with cheerio (handles both the modern data-component page and the legacy print invoice). Unparseable pages are skipped rather than guessed at, and their raw HTML is exportable from the popup for debugging.
-4. Scanning is a dry run: proposals show in the popup and nothing is written until you click Apply. Applied transaction IDs are remembered so re-scans don't re-apply.
+## Requirement: actual-http-api
+
+Actual Budget has no REST API. Its official API (`@actual-app/api`) is a Node library that downloads the whole budget locally, and it cannot run inside a browser extension. So the extension talks to [actual-http-api](https://github.com/jhonderson/actual-http-api), a small service you deploy next to your Actual server that exposes a REST API protected by an API key.
+
+Example `docker-compose.yml`, alongside an existing Actual server:
+
+```yaml
+services:
+  actual-http-api:
+    image: jhonderson/actual-http-api:latest
+    restart: unless-stopped
+    ports:
+      - "5007:5007"
+    environment:
+      ACTUAL_SERVER_URL: http://actual-server:5006   # your Actual server
+      ACTUAL_SERVER_PASSWORD: your-actual-password
+      API_KEY: a-long-random-key                     # e.g. `openssl rand -hex 32`
+    volumes:
+      - ./actual-http-api-data:/data
+```
+
+`API_KEY` is a value you choose yourself. The extension needs the same value. Anyone holding it has full read/write access to your budget, so if you expose actual-http-api outside your local network, put it behind HTTPS (a reverse proxy).
 
 ## Install
-
-**From a release (no build tools needed):** download the latest `-chrome.zip` from the [Releases page](https://github.com/jparavisini/amazon-exporter-for-ynab/releases), unzip it, open `chrome://extensions`, enable Developer mode, click "Load unpacked", and select the unzipped folder.
-
-**From source:**
 
 ```bash
 npm install
 npm run build
 ```
 
-Then load `.output/chrome-mv3` unpacked the same way.
+Open `chrome://extensions`, enable Developer mode, click "Load unpacked", and select `.output/chrome-mv3`. After later rebuilds, click the reload icon on the extension's card. There's no need to load it again.
 
-A Chrome Web Store listing is in progress; once live, that becomes the recommended install.
+Alternatively, download the `-chrome.zip` from the Releases page (built when a `v*` tag is pushed) and load it unpacked the same way.
 
 ## Setup
 
 In the popup:
 
-1. Click "Connect YNAB" and authorize the extension (OAuth; the short-lived access token is stored in the extension's local browser storage and sent only to api.ynab.com).
-2. Pick your budget.
-3. Click "Connect Amazon" to grant the host permission, and make sure you're signed in to amazon.com.
-4. "Scan (dry run)", review the proposed memos and splits, then "Apply".
+1. Enter the **actual-http-api URL** (e.g. `https://actual-api.example.com` or `http://192.168.1.10:5007`), the **API key**, the budget's **Sync ID** (in Actual: Settings → Show advanced settings → Sync ID) and, if the budget uses end-to-end encryption, its **encryption password**. Click "Save and connect". Chrome asks for permission to reach that server.
+2. Tick the **accounts** where Amazon charges show up (cards, checking account…).
+3. Click "Connect Amazon" to grant read access to amazon.es, and make sure you're signed in.
+4. Click "Scan (dry run)", review the proposed notes and splits, then click "Apply".
 
-### OAuth client (maintainers and forks)
+## How it works
 
-The extension authenticates with YNAB via the OAuth implicit grant, so it needs a registered OAuth application:
+1. **Reads your Amazon charges.** The background service worker fetches `amazon.es/cpe/yourpayments/transactions` with your existing login cookies, paginating through the page's widget-form POST. Each entry is an actual card charge or refund credit with its order ID. Split shipments produce one charge each, so they match correctly.
+2. **Matches them to Actual transactions.** It fetches Actual transactions for the selected accounts over the same period, plus a 60-day lookback so refunds can find their original purchase. Each charge is matched to an outflow, and each credit to an inflow, when all of these hold:
+   - the amount is exactly the same;
+   - the payee or the bank's `imported_payee` contains "amazon" or "amzn";
+   - the transaction isn't a transfer and its notes don't already carry an Amazon order ID;
+   - the date is within -1 to +7 days.
 
-1. Register one at YNAB → Account Settings → Developer Settings → New OAuth Application, with redirect URI `https://obinghobhinimagmkihogflcieggmcgk.chromiumapp.org/`. That URI is stable because the extension ID is pinned by the `key` in `wxt.config.ts` — every unpacked install shares it.
-2. Put the client ID in `YNAB_OAUTH_CLIENT_ID` in `lib/oauth.ts`. There is no client secret in the implicit flow, so the ID is safe to commit.
+   Digital orders are skipped.
+3. **Reads the items from each invoice.** For matched orders it fetches the invoice and parses item names and prices with cheerio. It handles both the modern order page and the legacy print invoice, with Spanish or English UI and amounts like `49,99 €`, `EUR 49,99` or `€49.99`. Unparseable pages are skipped rather than guessed at, and their raw HTML can be exported from the popup for debugging.
+4. **Nothing is written until you click Apply.** Scanning is a dry run: proposals show in the popup first. Re-scanning is safe, because transactions whose notes already contain an order ID are left alone.
 
-If you fork and change the manifest `key`, your extension ID — and therefore the redirect URI you must register — changes with it. New YNAB OAuth applications start in restricted mode (25 users); see the [YNAB API docs](https://api.ynab.com/) for the review process.
+### About splits
 
-**Chrome Web Store builds:** `npm run zip:store` builds a zip without the manifest `key` — the store rejects manifests that contain one and assigns its own extension ID. After the first store upload, add that ID's redirect URI (`https://<store-extension-id>.chromiumapp.org/`) to the YNAB OAuth application alongside the unpacked one. Store listing copy and permission justifications live in [docs/store-listing.md](docs/store-listing.md).
+actual-http-api's update endpoint doesn't accept subtransactions, so a split is applied in two steps:
 
-**Releases:** pushing a `v*` tag builds the zip in CI and attaches it to a GitHub Release.
+1. **Create a new split transaction** with the same account, date, amount, payee, cleared state and `imported_id`. Keeping `imported_id` stops bank sync from importing it again as a duplicate.
+2. **Delete the original.**
+
+Each subtransaction starts with the original category. Reconciled transactions and existing splits are never recreated. If you'd rather not have transactions recreated, untick "Split multi-item orders per item" and only notes will be written.
 
 ## Development
 
-- `npm run dev` — WXT dev mode with reload
-- `npm run smoke` — parser/matcher tests against synthetic fixtures
-- `npm run typecheck` — TypeScript, strict mode
-- `npx tsx scripts/parse-captures.ts <debug.json>` — run the invoice parser against real captured pages from the popup's debug export
+- `npm run dev`: WXT dev mode with reload
+- `npm run smoke`: parser/matcher tests against synthetic fixtures
+- `npm run typecheck`: TypeScript, strict mode
+- `npx tsx scripts/parse-captures.ts <actual-amazon-debug.json>`: run the invoice parser against real pages captured with the popup's debug export
 
-The fragile piece is `parseInvoice` in `lib/amazon.ts`: Amazon's invoice markup varies and changes. If parsing breaks, export the debug data from the popup (it includes the raw HTML of unparseable pages) and adjust the selectors/regexes there; the smoke test fixtures in `scripts/smoke.ts` are the place to pin the behavior.
+The fragile piece is the parsing in `lib/amazon.ts`, because Amazon's markup varies and changes. If parsing breaks, export the debug data from the popup, adjust the selectors or regexes, and pin the case as a fixture in `scripts/smoke.ts`.
 
 ## Privacy
 
@@ -69,8 +92,8 @@ Fully client-side: no backend, no analytics, no third parties. See [PRIVACY.md](
 
 ## Disclaimer
 
-We are not affiliated, associated, or in any way officially connected with YNAB or any of its subsidiaries or affiliates. Nor with Amazon. The extension automates reading pages from your own Amazon account; Amazon's markup can change at any time and break parsing. Review proposals before applying — writes are limited to transaction memos and splits, but they are your budget's data.
+Unofficial project, not affiliated with Actual Budget or Amazon. The extension automates reading pages from your own Amazon account, and Amazon can change its markup at any time and break parsing. Review proposals before applying, and try it on a copy of your budget first.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Based on the original work by Joe Paravisini.

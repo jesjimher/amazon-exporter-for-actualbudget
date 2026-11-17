@@ -4,48 +4,52 @@ import {
   fetchOrderDetails,
 } from '@/lib/amazon';
 import {
-  buildMemo,
-  buildRefundMemo,
+  buildNotes,
+  buildRefundNotes,
   buildSplits,
   findOriginalTransaction,
+  alreadyProcessed,
+  combineNotes,
+  isAmazonPayee,
   matchCharges,
   matchRefunds,
+  splitSource,
   type MatchProposal,
 } from '@/lib/matcher';
 import {
+  actualConfig,
   getSettings,
   getState,
   setState,
   type Message,
 } from '@/lib/state';
-import { disconnect, getAccessToken } from '@/lib/oauth';
 import {
+  ActualAuthError,
+  convertToSplit,
   getTransactions,
-  updateTransactionMemo,
-  YnabAuthError,
-} from '@/lib/ynab';
-
-const RECONNECT_MESSAGE = 'YNAB session expired. Reconnect YNAB in the popup.';
+  isConfigured,
+  updateNotes,
+} from '@/lib/actual';
 
 function errorMessage(err: unknown): string {
   if (err instanceof AmazonSessionError) {
-    return 'Not signed in to Amazon. Open amazon.com, sign in, then scan again.';
+    return 'Not signed in to Amazon. Open amazon.es, sign in, then scan again.';
   }
-  if (err instanceof YnabAuthError) {
-    return RECONNECT_MESSAGE;
+  if (err instanceof ActualAuthError) {
+    return 'actual-http-api rejected the API key. Check the connection settings in the popup.';
   }
   return err instanceof Error ? err.message : String(err);
 }
 
 async function runScan(): Promise<void> {
   const settings = await getSettings();
-  const accessToken = await getAccessToken();
-  if (!accessToken || !settings.budgetId) {
+  const config = actualConfig(settings);
+  if (!isConfigured(config) || settings.accountIds.length === 0) {
     await setState({
       status: 'error',
-      message: accessToken
-        ? 'Pick a budget first.'
-        : 'Connect YNAB in the popup first.',
+      message: isConfigured(config)
+        ? 'Pick at least one account first.'
+        : 'Set up the Actual connection in the popup first.',
     });
     return;
   }
@@ -71,32 +75,27 @@ async function runScan(): Promise<void> {
       onProgress,
     });
 
-    await setState({ message: 'Fetching YNAB transactions…' });
+    await setState({ message: 'Fetching Actual transactions…' });
     // Look back past the scan window so a refund's original purchase (and its
     // category) is in range even when the return came weeks later.
-    const ynabSince = new Date(
+    const actualSince = new Date(
       new Date(`${sinceDate}T12:00:00Z`).getTime() - 60 * 86_400_000,
     )
       .toISOString()
       .slice(0, 10);
-    const transactions = await getTransactions(
-      accessToken,
-      settings.budgetId,
-      ynabSince,
-    );
+    const transactions = await getTransactions(config, settings.accountIds, actualSince);
 
     const scanDebug = {
       charges,
       credits,
-      candidates: transactions
-        .filter((t) => /amazon|amzn/i.test(t.payee_name ?? ''))
-        .map((t) => ({
-          id: t.id,
-          date: t.date,
-          amount: t.amount,
-          payee: t.payee_name ?? '',
-          hasMemo: !!t.memo?.trim(),
-        })),
+      candidates: transactions.filter(isAmazonPayee).map((t) => ({
+        id: t.id,
+        date: t.date,
+        amount: t.amount,
+        payee: t.payee_name ?? t.imported_payee ?? '',
+        notes: t.notes ?? '',
+        processed: alreadyProcessed(t),
+      })),
     };
 
     const matches = matchCharges(charges, transactions, settings.maxDays);
@@ -118,7 +117,8 @@ async function runScan(): Promise<void> {
     for (const { charge, txn } of nonDigital) {
       const order = orders.get(charge.orderId);
       if (!order) continue;
-      const alreadySplit = (txn.subtransactions?.length ?? 0) > 0;
+      // Never recreate a split parent or a reconciled transaction.
+      const canSplit = settings.splitsEnabled && !txn.is_parent && !txn.reconciled;
       proposals.push({
         kind: 'charge',
         orderId: charge.orderId,
@@ -127,21 +127,19 @@ async function runScan(): Promise<void> {
         items: order.items.map((i) => i.name),
         txnId: txn.id,
         txnDate: txn.date,
-        txnPayee: txn.payee_name ?? '',
-        memo: buildMemo(order.items.map((i) => i.name), charge.orderId),
-        splits: alreadySplit
-          ? undefined
-          : buildSplits(order, charge.amount) ?? undefined,
+        txnPayee: txn.payee_name ?? txn.imported_payee ?? '',
+        notes: combineNotes(
+          buildNotes(order.items.map((i) => i.name), charge.orderId),
+          txn.notes,
+        ),
+        splits: canSplit ? buildSplits(order, charge.amount) ?? undefined : undefined,
+        source: splitSource(txn),
       });
     }
     for (const { charge: credit, txn } of refundsNonDigital) {
       const order = orders.get(credit.orderId);
       if (!order) continue;
-      const original = findOriginalTransaction(
-        order,
-        transactions,
-        settings.maxDays,
-      );
+      const original = findOriginalTransaction(order, transactions, settings.maxDays);
       proposals.push({
         kind: 'refund',
         orderId: credit.orderId,
@@ -150,8 +148,12 @@ async function runScan(): Promise<void> {
         items: order.items.map((i) => i.name),
         txnId: txn.id,
         txnDate: txn.date,
-        txnPayee: txn.payee_name ?? '',
-        memo: buildRefundMemo(order, credit.amount, original?.category_name ?? null),
+        txnPayee: txn.payee_name ?? txn.imported_payee ?? '',
+        notes: combineNotes(
+          buildRefundNotes(order, credit.amount, original?.category_name ?? null),
+          txn.notes,
+        ),
+        source: splitSource(txn),
       });
     }
     const invoicesUnparsed =
@@ -172,47 +174,49 @@ async function runScan(): Promise<void> {
       lastScanAt: new Date().toISOString(),
     });
   } catch (err) {
-    if (err instanceof YnabAuthError) await disconnect();
     await setState({ status: 'error', message: errorMessage(err) });
   }
 }
 
 async function runApply(txnIds: string[]): Promise<void> {
   const settings = await getSettings();
-  const accessToken = await getAccessToken();
-  if (!accessToken) {
-    await setState({ status: 'error', message: RECONNECT_MESSAGE });
+  const config = actualConfig(settings);
+  if (!isConfigured(config)) {
+    await setState({
+      status: 'error',
+      message: 'Set up the Actual connection in the popup first.',
+    });
     return;
   }
   const state = await getState();
   const toApply = state.proposals.filter((p) => txnIds.includes(p.txnId));
 
-  await setState({ status: 'applying', message: `Writing ${toApply.length} memos…` });
+  await setState({ status: 'applying', message: `Writing ${toApply.length} transactions…` });
   const applied: string[] = [...state.appliedTxnIds];
   let failures = 0;
+  let lastError = '';
 
   for (const proposal of toApply) {
     try {
-      await updateTransactionMemo(
-        accessToken,
-        settings.budgetId,
-        proposal.txnId,
-        proposal.memo,
-        proposal.splits,
-      );
+      if (proposal.splits?.length) {
+        await convertToSplit(config, proposal.source, proposal.notes, proposal.splits);
+      } else {
+        await updateNotes(config, proposal.txnId, proposal.notes);
+      }
       applied.push(proposal.txnId);
       await setState({ appliedTxnIds: applied });
     } catch (err) {
       failures++;
-      console.error('Failed to update memo', proposal.txnId, err);
+      lastError = errorMessage(err);
+      console.error('Failed to update transaction', proposal.txnId, err);
     }
   }
 
   await setState({
-    status: 'done',
+    status: failures ? 'error' : 'done',
     message: failures
-      ? `Applied ${toApply.length - failures} memos, ${failures} failed.`
-      : `Applied ${toApply.length} memos.`,
+      ? `Applied ${toApply.length - failures}, ${failures} failed. Last error: ${lastError}`
+      : `Applied ${toApply.length} transactions.`,
   });
 }
 

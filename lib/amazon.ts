@@ -1,16 +1,17 @@
 import { load, type CheerioAPI } from 'cheerio/slim';
 
-const TRANSACTIONS_URL = 'https://www.amazon.com/cpe/yourpayments/transactions';
-const ORDER_DETAILS_URL = 'https://www.amazon.com/gp/css/summary/print.html';
+const AMAZON_BASE = 'https://www.amazon.es';
+const TRANSACTIONS_URL = `${AMAZON_BASE}/cpe/yourpayments/transactions`;
+const ORDER_DETAILS_URL = `${AMAZON_BASE}/gp/css/summary/print.html`;
 const FETCH_TIMEOUT_MS = 10_000;
 const DETAIL_CONCURRENCY = 4;
 const MAX_TRANSACTION_PAGES = 25;
 
 export const AMAZON_ORIGINS = [
-  'https://www.amazon.com/*',
-  'https://amazon.com/*',
+  'https://www.amazon.es/*',
+  'https://amazon.es/*',
 ];
-export const AMAZON_LOGIN_URL = 'https://www.amazon.com/orders';
+export const AMAZON_LOGIN_URL = `${AMAZON_BASE}/gp/your-account/order-history`;
 
 export class AmazonSessionError extends Error {}
 
@@ -21,14 +22,14 @@ export interface AmazonCharge {
   orderId: string;
   /** ISO date (YYYY-MM-DD) the charge posted */
   date: string;
-  /** Dollars, positive = money out */
+  /** Euros, positive = money out */
   amount: number;
   paymentMethod: string;
 }
 
 export interface AmazonItem {
   name: string;
-  /** Item price in dollars when the invoice shows one */
+  /** Item price in euros (VAT included) when the invoice shows one */
   price: number | null;
 }
 
@@ -80,6 +81,9 @@ async function fetchPage(url: string, init?: RequestInit): Promise<FetchedPage> 
     if (res.status !== 200) {
       throw new Error(`Amazon returned status ${res.status}`);
     }
+    if (/\/ap\/signin/.test(res.url)) {
+      throw new AmazonSessionError('Amazon redirected to sign-in');
+    }
     return { text: await res.text(), finalUrl: res.url, status: res.status };
   } finally {
     clearTimeout(timer);
@@ -87,17 +91,78 @@ async function fetchPage(url: string, init?: RequestInit): Promise<FetchedPage> 
 }
 
 function validateSession($: CheerioAPI): void {
-  if ($('h1:contains("Sign in")').length > 0) {
+  if ($('h1:contains("Sign in"), h1:contains("Iniciar sesión")').length > 0) {
     throw new AmazonSessionError('Sign in to Amazon required');
   }
 }
 
-const LONG_DATE_PATTERN = /([A-Za-z]+ \d{1,2}, \d{4})/;
+// --- Locale helpers (amazon.es can be browsed in Spanish or English) ---
 
-function toIsoDate(longDate: string): string | null {
-  const parsed = new Date(`${longDate} 12:00:00 UTC`);
-  return isNaN(parsed.getTime()) ? null : parsed.toISOString().slice(0, 10);
+const MONTHS: Record<string, number> = {
+  enero: 1, febrero: 2, marzo: 3, abril: 4, mayo: 5, junio: 6, julio: 7,
+  agosto: 8, septiembre: 9, setiembre: 9, octubre: 10, noviembre: 11, diciembre: 12,
+  ene: 1, feb: 2, mar: 3, abr: 4, may: 5, jun: 6, jul: 7, ago: 8, sep: 9,
+  sept: 9, set: 9, oct: 10, nov: 11, dic: 12,
+  january: 1, february: 2, march: 3, april: 4, june: 6, july: 7, august: 8,
+  september: 9, october: 10, november: 11, december: 12,
+  jan: 1, apr: 4, aug: 8, dec: 12,
+};
+
+const MONTH_WORD = '([A-Za-zÁÉÍÓÚáéíóú]+)\\.?';
+/** "28 de junio de 2026", "28 jun. 2026", "28 June 2026", "June 28, 2026" */
+const DATE_PATTERNS: { re: RegExp; day: number; month: number; year: number }[] = [
+  { re: new RegExp(`(\\d{1,2})\\s+de\\s+${MONTH_WORD}\\s+de\\s+(\\d{4})`), day: 1, month: 2, year: 3 },
+  { re: new RegExp(`(\\d{1,2})\\s+${MONTH_WORD}\\s+(\\d{4})`), day: 1, month: 2, year: 3 },
+  { re: new RegExp(`${MONTH_WORD}\\s+(\\d{1,2}),\\s*(\\d{4})`), day: 2, month: 1, year: 3 },
+];
+
+/** First recognizable long date in `text`, as an ISO date. */
+export function findDate(text: string): string | null {
+  let best: { index: number; iso: string } | null = null;
+  for (const { re, day, month, year } of DATE_PATTERNS) {
+    for (const m of text.matchAll(new RegExp(re.source, 'g'))) {
+      const mon = MONTHS[m[month].toLowerCase()];
+      const d = Number(m[day]);
+      if (!mon || d < 1 || d > 31) continue;
+      const iso = `${m[year]}-${String(mon).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      if (!best || m.index! < best.index) best = { index: m.index!, iso };
+      break;
+    }
+  }
+  return best?.iso ?? null;
 }
+
+/** A euro amount next to its currency marker: "1.234,56 €", "EUR 49,99",
+ * "€49.99" (English UI). Group 1/3 is the number, the sign is captured
+ * separately so charges (-) and credits can be told apart. */
+const MONEY_PATTERN =
+  /([-−]?)\s*(?:(?:€|EUR)\s*([-−]?\d[\d.,]*)|(\d[\d.,]*)\s*(?:€|EUR))/;
+
+/** Parse "1.234,56" or "1,234.56" (decimal separator = the one followed by
+ * exactly two trailing digits). */
+export function parseDecimal(raw: string): number | null {
+  const m = raw.match(/^(\d[\d.,]*?)(?:[.,](\d{2}))?$/);
+  if (!m) return null;
+  const whole = m[1].replace(/[.,]/g, '');
+  const value = parseFloat(`${whole}.${m[2] ?? '00'}`);
+  return Number.isFinite(value) ? value : null;
+}
+
+/** First euro amount in `text`. `negative` is true for "-12,50 €". */
+export function findMoney(text: string): { amount: number; negative: boolean } | null {
+  const m = MONEY_PATTERN.exec(text);
+  if (!m) return null;
+  let raw = m[2] ?? m[3];
+  let negative = !!m[1];
+  if (/^[-−]/.test(raw)) {
+    negative = true;
+    raw = raw.slice(1);
+  }
+  const amount = parseDecimal(raw.replace(/[.,]$/, ''));
+  return amount === null ? null : { amount, negative };
+}
+
+const ORDER_ID_PATTERN = /((?:D\d{2}|\d{3})-\d{7}-\d{7})/;
 
 // --- Transactions page ---
 
@@ -134,19 +199,16 @@ function parseTransactionsJson(nextData: string): {
     JSON.parse(nextData)?.props?.pageProps?.state?.transactionResponseState
       ?.visibleTransactionResponse?.transactionList ?? [];
   for (const t of list) {
-    const amount = t.formattedAmount?.match(/\$([\d,]+\.\d{2})/)?.[1];
-    const dateText = t.formattedDate?.match(LONG_DATE_PATTERN)?.[1];
-    const date = dateText ? toIsoDate(dateText) : null;
-    const orderId = t.orderData?.[0]?.orderDisplayString?.match(
-      /((?:D\d{2}|\d{3})-\d{7}-\d{7})/,
-    )?.[1];
-    if (!amount || !date || !orderId) continue;
+    const amount = t.formattedAmount ? findMoney(t.formattedAmount)?.amount : undefined;
+    const date = t.formattedDate ? findDate(t.formattedDate) : null;
+    const orderId = t.orderData?.[0]?.orderDisplayString?.match(ORDER_ID_PATTERN)?.[1];
+    if (amount === undefined || !date || !orderId) continue;
     const card = t.paymentMethodDisplayStringData;
     const digits = card?.paymentMethodNumber?.lastDigits;
     (t.statusInfo?.amountDetailsStatusType === 'Refund' ? credits : charges).push({
       orderId,
       date,
-      amount: parseFloat(amount.replace(/,/g, '')),
+      amount,
       paymentMethod: digits ? `${card?.paymentMethodName ?? 'Card'} ****${digits}` : '',
     });
   }
@@ -166,26 +228,25 @@ function parseTransactionsMarkup($: CheerioAPI): {
   ).each((_, el) => {
     const $el = $(el);
     if ($el.hasClass('apx-transaction-date-container')) {
-      const m = $el.text().match(LONG_DATE_PATTERN);
-      if (m) currentDate = toIsoDate(m[1]) ?? currentDate;
+      currentDate = findDate($el.text()) ?? currentDate;
       return;
     }
 
     const text = $el.text().replace(/\s+/g, ' ');
-    const amountMatch = text.match(/(-?)\s*\$([\d,]+\.\d{2})/);
+    // Drop the card's last four first: cheerio's text() can glue "****1234"
+    // onto the amount ("****123412,50 €").
+    const money = findMoney(text.replace(/\*{3,4}\s?\d{4}/g, ' '));
     // Amazon order IDs are 3-7-7 digit groups ("D01-…" for digital orders).
     const orderId =
-      text.match(/Order\s+#\s*((?:D\d{2}|\d{3})-\d{7}-\d{7})/i)?.[1] ??
-      $el
-        .find('a[href*="orderID="]')
-        .attr('href')
-        ?.match(/orderID=((?:D\d{2}|\d{3})-\d{7}-\d{7})/)?.[1];
-    if (!currentDate || !amountMatch || !orderId) return;
-    (amountMatch[1] === '-' ? charges : credits).push({
+      text.match(ORDER_ID_PATTERN)?.[1] ??
+      $el.find('a[href*="orderID="]').attr('href')?.match(ORDER_ID_PATTERN)?.[1];
+    if (!currentDate || !money || !orderId) return;
+    (money.negative ? charges : credits).push({
       orderId,
       date: currentDate,
-      amount: parseFloat(amountMatch[2].replace(/,/g, '')),
-      paymentMethod: text.match(/([A-Za-z][A-Za-z ]*\*{3,4}\s?\d{4})/)?.[1] ?? '',
+      amount: money.amount,
+      paymentMethod:
+        text.match(/([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ ]*\*{3,4}\s?\d{4})/)?.[1]?.trim() ?? '',
     });
   });
 
@@ -279,32 +340,41 @@ export async function fetchAmazonCharges({
   return { charges, credits, captures };
 }
 
-// --- Order invoice (item names for the memo) ---
+// --- Order invoice (item names for the notes) ---
 
 /** Parse the invoice / Order Details page into a structured order. Handles
  * both the modern data-component page and the legacy print invoice. Returns
  * null when any required field can't be confidently extracted. */
+const ORDER_DATE_LABEL = /Pedido realizado|Fecha del pedido|Order [Pp]laced/;
+/** Grand-total labels in priority order (Spanish and English UI). */
+const TOTAL_LABELS = [
+  /Grand Total:?/,
+  /Total general:?/,
+  /Importe total:?/,
+  /Total del pedido:?/,
+  /Total \(IVA incluido\):?/,
+  /Order Total:?/,
+];
+
 export function parseInvoice(html: string, orderId: string): AmazonOrder | null {
   const $ = load(html);
   const text = $('body').text().replace(/\s+/g, ' ');
 
-  let dateText = $('[data-component="orderDate"]')
-    .first()
-    .text()
-    .match(LONG_DATE_PATTERN)?.[1];
-  if (!dateText) {
-    dateText = text.match(
-      new RegExp(`Order [Pp]laced:?\\s*${LONG_DATE_PATTERN.source}`),
-    )?.[1];
+  let date = findDate($('[data-component="orderDate"]').first().text());
+  if (!date) {
+    const label = ORDER_DATE_LABEL.exec(text);
+    if (label) date = findDate(text.slice(label.index, label.index + 80));
   }
-  if (!dateText) return null;
-  const date = toIsoDate(dateText);
   if (!date) return null;
 
-  const totalMatch = text.match(/Grand Total:\s*\$([\d,]+\.\d{2})/);
-  if (!totalMatch) return null;
-  const total = parseFloat(totalMatch[1].replace(/,/g, ''));
-  if (!Number.isFinite(total) || total < 0) return null;
+  let total: number | null = null;
+  for (const label of TOTAL_LABELS) {
+    const m = label.exec(text);
+    if (!m) continue;
+    total = findMoney(text.slice(m.index + m[0].length, m.index + m[0].length + 40))?.amount ?? null;
+    if (total !== null) break;
+  }
+  if (total === null || total < 0) return null;
 
   const items: AmazonItem[] = [];
   const seen = new Set<string>();
@@ -315,10 +385,7 @@ export function parseInvoice(html: string, orderId: string): AmazonOrder | null 
       items.push({ name, price });
     }
   };
-  const parsePrice = (raw: string): number | null => {
-    const m = raw.match(/\$([\d,]+\.\d{2})/);
-    return m ? parseFloat(m[1].replace(/,/g, '')) : null;
-  };
+  const parsePrice = (raw: string): number | null => findMoney(raw)?.amount ?? null;
   // Modern page: one data-component="itemTitle" per line item; unitPrice
   // components pair up by index when both lists are the same length.
   const titles = $('[data-component="itemTitle"]');
@@ -356,7 +423,7 @@ async function fetchInvoice(
   const page = await fetchPage(requestedUrl);
   const $ = load(page.text);
   const order =
-    $('h2:contains("We\'re sorry!")').length > 0
+    $('h2:contains("We\'re sorry!"), h2:contains("Lo sentimos")').length > 0
       ? null
       : parseInvoice(page.text, orderId);
   const capture: DebugCapture | null = order

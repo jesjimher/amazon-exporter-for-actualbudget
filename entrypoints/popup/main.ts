@@ -1,31 +1,32 @@
 import { AMAZON_LOGIN_URL, AMAZON_ORIGINS } from '@/lib/amazon';
 import {
-  authorize,
-  disconnect,
-  getAccessToken,
-  isConnected,
-  oauthConfigured,
-} from '@/lib/oauth';
+  getAccounts,
+  isConfigured,
+  serverOriginPattern,
+  type ActualAccount,
+} from '@/lib/actual';
+import { formatEuros } from '@/lib/matcher';
 import {
+  actualConfig,
   getSettings,
   getState,
   saveSettings,
   type Settings,
   type SyncState,
 } from '@/lib/state';
-import { getBudgets, type YnabBudget } from '@/lib/ynab';
 
 const PRIVACY_URL =
-  'https://github.com/jparavisini/amazon-exporter-for-ynab/blob/main/PRIVACY.md';
+  'https://github.com/jesjimher/amazon-exporter-for-actualbudget/blob/main/PRIVACY.md';
 
 const app = document.getElementById('app')!;
 
 let settings: Settings;
 let state: SyncState;
-let budgets: YnabBudget[] = [];
-let ynabConnected = false;
+let accounts: ActualAccount[] = [];
+let actualConnected = false;
+let editingConnection = false;
 let amazonGranted = false;
-let budgetError = '';
+let connectionError = '';
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -38,85 +39,131 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-async function loadBudgets(): Promise<void> {
-  budgetError = '';
-  budgets = [];
-  const accessToken = await getAccessToken();
-  ynabConnected = accessToken !== null;
-  if (!accessToken) return;
+async function loadAccounts(): Promise<void> {
+  connectionError = '';
+  accounts = [];
+  actualConnected = false;
+  const config = actualConfig(settings);
+  if (!isConfigured(config)) return;
+  const pattern = serverOriginPattern(config.baseUrl)!;
+  if (!(await browser.permissions.contains({ origins: [pattern] }))) {
+    connectionError = 'Missing permission to reach the server. Click "Save and connect".';
+    return;
+  }
   try {
-    budgets = await getBudgets(accessToken);
-  } catch {
-    budgetError = 'Could not load budgets. Try reconnecting YNAB.';
+    accounts = (await getAccounts(config)).filter((a) => !a.closed);
+    actualConnected = true;
+  } catch (err) {
+    connectionError = `Could not connect to actual-http-api: ${
+      err instanceof Error ? err.message : String(err)
+    }`;
   }
 }
 
-function renderSettings(): HTMLElement {
-  if (!ynabConnected) {
-    if (!oauthConfigured()) {
-      return el('section', {}, [
-        el('div', { className: 'status error' }, [
-          'OAuth client ID is not configured. See the README.',
-        ]),
-      ]);
-    }
-    const connectBtn = el('button', {
-      className: 'primary',
-      textContent: 'Connect YNAB',
-    });
-    connectBtn.addEventListener('click', async () => {
-      const token = await authorize(true);
-      if (token) {
-        await loadBudgets();
-      } else {
-        budgetError = 'YNAB authorization failed or was cancelled.';
-      }
+function textField(
+  label: string,
+  value: string,
+  type: 'text' | 'password' | 'url',
+  placeholder = '',
+): [HTMLLabelElement, HTMLInputElement] {
+  const input = el('input', { type, value, placeholder, spellcheck: false });
+  return [el('label', {}, [label, input]), input];
+}
+
+function renderConnection(): HTMLElement {
+  if (actualConnected && !editingConnection) {
+    const editBtn = el('button', { textContent: 'Edit connection' });
+    editBtn.addEventListener('click', () => {
+      editingConnection = true;
       render();
     });
     return el('section', {}, [
-      el('div', {}, ['Authorize read/write access to your YNAB budget.']),
-      connectBtn,
-      ...(budgetError
-        ? [el('div', { className: 'status error' }, [budgetError])]
-        : []),
+      el('div', {}, [
+        'Connected to Actual. ',
+        el('span', { className: 'muted' }, [settings.actualUrl]),
+      ]),
+      editBtn,
     ]);
   }
 
-  const disconnectBtn = el('button', { textContent: 'Disconnect YNAB' });
-  disconnectBtn.addEventListener('click', async () => {
-    await disconnect();
-    ynabConnected = false;
-    budgets = [];
+  const [urlLabel, urlInput] = textField(
+    'actual-http-api URL',
+    settings.actualUrl,
+    'url',
+    'https://actual-api.example.com',
+  );
+  const [keyLabel, keyInput] = textField('API key', settings.apiKey, 'password');
+  const [syncLabel, syncInput] = textField(
+    'Budget Sync ID',
+    settings.budgetSyncId,
+    'text',
+    'Actual → Settings → Advanced',
+  );
+  const [pwLabel, pwInput] = textField(
+    'Encryption password (optional)',
+    settings.encryptionPassword,
+    'password',
+  );
+
+  const saveBtn = el('button', { className: 'primary', textContent: 'Save and connect' });
+  saveBtn.addEventListener('click', async () => {
+    const pattern = serverOriginPattern(urlInput.value);
+    if (!pattern) {
+      connectionError = 'Invalid URL (must start with http:// or https://).';
+      render();
+      return;
+    }
+    // Must run first, inside the click's user gesture.
+    const granted = await browser.permissions.request({ origins: [pattern] });
+    if (!granted) {
+      connectionError = 'Cannot connect without permission to reach the server.';
+      render();
+      return;
+    }
+    settings.actualUrl = urlInput.value.trim();
+    settings.apiKey = keyInput.value.trim();
+    settings.budgetSyncId = syncInput.value.trim();
+    settings.encryptionPassword = pwInput.value;
+    await saveSettings(settings);
+    await loadAccounts();
+    if (actualConnected) editingConnection = false;
     render();
   });
 
-  const budgetSelect = el('select');
-  budgetSelect.append(el('option', { value: '', textContent: 'Select budget…' }));
-  for (const b of budgets) {
-    budgetSelect.append(
-      el('option', {
-        value: b.id,
-        textContent: b.name,
-        selected: b.id === settings.budgetId,
-      }),
+  return el('section', {}, [
+    el('div', {}, ['Connect to your actual-http-api server.']),
+    urlLabel,
+    keyLabel,
+    syncLabel,
+    pwLabel,
+    saveBtn,
+    ...(connectionError ? [el('div', { className: 'status error' }, [connectionError])] : []),
+  ]);
+}
+
+function renderSettings(): HTMLElement | null {
+  if (!actualConnected) return null;
+
+  const accountList = el('div', { className: 'accounts' });
+  for (const a of accounts) {
+    const box = el('input', {
+      type: 'checkbox',
+      checked: settings.accountIds.includes(a.id),
+    });
+    box.addEventListener('change', async () => {
+      settings.accountIds = box.checked
+        ? [...new Set([...settings.accountIds, a.id])]
+        : settings.accountIds.filter((id) => id !== a.id);
+      await saveSettings(settings);
+      render();
+    });
+    accountList.append(
+      el('label', { className: 'check' }, [
+        box,
+        a.name + (a.offbudget ? ' (off budget)' : ''),
+      ]),
     );
   }
-  if (settings.budgetId && !budgets.some((b) => b.id === settings.budgetId)) {
-    budgetSelect.append(
-      el('option', {
-        value: settings.budgetId,
-        textContent: settings.budgetName || settings.budgetId,
-        selected: true,
-      }),
-    );
-  }
-  budgetSelect.addEventListener('change', async () => {
-    settings.budgetId = budgetSelect.value;
-    settings.budgetName =
-      budgets.find((b) => b.id === budgetSelect.value)?.name ?? '';
-    await saveSettings(settings);
-    render();
-  });
 
   const currentYear = new Date().getFullYear();
   const yearSelect = el('select');
@@ -125,11 +172,7 @@ function renderSettings(): HTMLElement {
   );
   for (let y = currentYear; y >= currentYear - 4; y--) {
     yearSelect.append(
-      el('option', {
-        value: String(y),
-        textContent: String(y),
-        selected: settings.year === y,
-      }),
+      el('option', { value: String(y), textContent: String(y), selected: settings.year === y }),
     );
   }
   yearSelect.addEventListener('change', async () => {
@@ -151,14 +194,22 @@ function renderSettings(): HTMLElement {
     }
   });
 
+  const splitsBox = el('input', { type: 'checkbox', checked: settings.splitsEnabled });
+  splitsBox.addEventListener('change', async () => {
+    settings.splitsEnabled = splitsBox.checked;
+    await saveSettings(settings);
+  });
+
   return el('section', {}, [
-    ...(budgetError ? [el('div', { className: 'status error' }, [budgetError])] : []),
-    el('label', {}, ['Budget', budgetSelect]),
+    el('label', {}, ['Accounts where Amazon charges show up', accountList]),
     el('div', { className: 'row' }, [
       el('label', {}, ['Orders from', yearSelect]),
       el('label', {}, ['Max orders', limitInput]),
     ]),
-    disconnectBtn,
+    el('label', { className: 'check' }, [
+      splitsBox,
+      'Split multi-item orders per item',
+    ]),
   ]);
 }
 
@@ -167,31 +218,27 @@ function renderAmazon(): HTMLElement {
     return el('section', {}, [
       el('div', {}, [
         'Amazon access granted. ',
-        el('span', { className: 'muted' }, [
-          'Stay signed in to amazon.com in this browser.',
-        ]),
+        el('span', { className: 'muted' }, ['Stay signed in to amazon.es in this browser.']),
       ]),
     ]);
   }
   const connectBtn = el('button', { className: 'primary', textContent: 'Connect Amazon' });
   connectBtn.addEventListener('click', async () => {
-    amazonGranted = await browser.permissions.request({
-      origins: AMAZON_ORIGINS,
-    });
+    amazonGranted = await browser.permissions.request({ origins: AMAZON_ORIGINS });
     if (amazonGranted) {
       await browser.tabs.create({ url: AMAZON_LOGIN_URL });
     }
     render();
   });
   return el('section', {}, [
-    el('div', {}, ['Grant access to read your Amazon order history.']),
+    el('div', {}, ['Grant access to read your amazon.es order history.']),
     connectBtn,
   ]);
 }
 
 function renderSync(): HTMLElement {
   const busy = state.status === 'scanning' || state.status === 'applying';
-  const ready = amazonGranted && ynabConnected && !!settings.budgetId;
+  const ready = amazonGranted && actualConnected && settings.accountIds.length > 0;
 
   const scanBtn = el('button', {
     className: 'primary',
@@ -202,11 +249,9 @@ function renderSync(): HTMLElement {
     void browser.runtime.sendMessage({ type: 'scan' });
   });
 
-  const pending = state.proposals.filter(
-    (p) => !state.appliedTxnIds.includes(p.txnId),
-  );
+  const pending = state.proposals.filter((p) => !state.appliedTxnIds.includes(p.txnId));
   const applyBtn = el('button', {
-    textContent: `Apply ${pending.length} memo${pending.length === 1 ? '' : 's'} to YNAB`,
+    textContent: `Apply ${pending.length} to Actual`,
     disabled: busy || pending.length === 0,
   });
   applyBtn.addEventListener('click', () => {
@@ -216,9 +261,7 @@ function renderSync(): HTMLElement {
     });
   });
 
-  const children: (Node | string)[] = [
-    el('div', { className: 'row' }, [scanBtn, applyBtn]),
-  ];
+  const children: (Node | string)[] = [el('div', { className: 'row' }, [scanBtn, applyBtn])];
 
   if (state.message) {
     children.push(
@@ -234,46 +277,78 @@ function renderSync(): HTMLElement {
     const parts = [`${charges} card charges found`];
     if (credits) parts.push(`${credits} refunds found`);
     if (digitalSkipped) parts.push(`${digitalSkipped} digital orders skipped`);
-    if (invoicesUnparsed)
-      parts.push(`${invoicesUnparsed} invoices could not be parsed`);
+    if (invoicesUnparsed) parts.push(`${invoicesUnparsed} invoices could not be parsed`);
     children.push(el('div', { className: 'muted' }, [parts.join(' · ')]));
   }
 
   if (state.debugCaptures.length > 0 || state.scanDebug) {
-    const exportBtn = el('button', {
-      textContent: 'Export scan debug data',
-    });
+    const exportBtn = el('button', { textContent: 'Export scan debug data' });
     exportBtn.addEventListener('click', () => {
-      const payload = {
-        captures: state.debugCaptures,
-        scanDebug: state.scanDebug,
-      };
+      const payload = { captures: state.debugCaptures, scanDebug: state.scanDebug };
       const blob = new Blob([JSON.stringify(payload, null, 2)], {
         type: 'application/json',
       });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = 'ynab-amazon-debug.json';
+      a.download = 'actual-amazon-debug.json';
       a.click();
       URL.revokeObjectURL(a.href);
     });
     children.push(exportBtn);
   }
 
+  if (state.scanDebug) {
+    const found = [
+      ...state.scanDebug.charges.map((c) => ({ ...c, kind: 'charge' as const })),
+      ...state.scanDebug.credits.map((c) => ({ ...c, kind: 'refund' as const })),
+    ].sort((a, b) => b.date.localeCompare(a.date));
+    const rows = found.map((c) => {
+      const matched = state.proposals.some(
+        (p) =>
+          p.kind === c.kind &&
+          p.orderId === c.orderId &&
+          p.orderDate === c.date &&
+          Math.abs(p.orderTotal - c.amount) < 0.005,
+      );
+      const status = c.orderId.startsWith('D0')
+        ? 'digital, skipped'
+        : matched
+          ? 'matched'
+          : 'no matching transaction';
+      return el('li', { className: matched ? '' : 'muted' }, [
+        `${c.date} · ${c.kind === 'refund' ? '+' : '−'}${formatEuros(c.amount)} · ${c.orderId} · ${status}`,
+      ]);
+    });
+    children.push(
+      el('details', {}, [
+        el('summary', {}, [`Amazon charges and refunds found (${found.length})`]),
+        el('ul', { className: 'proposal-splits' }, rows),
+      ]),
+    );
+  }
+
   if (state.proposals.length > 0) {
     const list = el('ul', { className: 'proposals' });
     for (const p of state.proposals) {
       const applied = state.appliedTxnIds.includes(p.txnId);
-      list.append(
-        el('li', { className: applied ? 'applied' : '' }, [
-          el('div', { className: 'proposal-body' }, [
-            el('div', { className: 'proposal-title' }, [
-              `$${p.orderTotal.toFixed(2)} · ${p.kind === 'refund' ? 'refunded' : 'charged'} ${p.orderDate} → txn ${p.txnDate}${p.splits ? ` · split ×${p.splits.length}` : ''}${applied ? ' · applied ✓' : ''}`,
-            ]),
-            el('div', { className: 'proposal-memo' }, [p.memo]),
-          ]),
+      const body = el('div', { className: 'proposal-body' }, [
+        el('div', { className: 'proposal-title' }, [
+          `${formatEuros(p.orderTotal)} · ${p.kind === 'refund' ? 'refunded' : 'charged'} ${p.orderDate} → txn ${p.txnDate}${p.splits ? ` · split ×${p.splits.length}` : ''}${applied ? ' · applied ✓' : ''}`,
         ]),
-      );
+        el('div', { className: 'proposal-memo' }, [p.notes]),
+      ]);
+      if (p.splits) {
+        body.append(
+          el(
+            'ul',
+            { className: 'proposal-splits' },
+            p.splits.map((s) =>
+              el('li', {}, [`${formatEuros(-s.amount / 100)} · ${s.notes}`]),
+            ),
+          ),
+        );
+      }
+      list.append(el('li', { className: applied ? 'applied' : '' }, [body]));
     }
     children.push(list);
   }
@@ -284,20 +359,22 @@ function renderSync(): HTMLElement {
 function renderFooter(): HTMLElement {
   return el('footer', { className: 'muted' }, [
     el('div', {}, [
-      'We are not affiliated, associated, or in any way officially connected with YNAB or any of its subsidiaries or affiliates.',
+      'Unofficial project, not affiliated with Actual Budget or Amazon.',
     ]),
     el('a', { href: PRIVACY_URL, target: '_blank', textContent: 'Privacy policy' }),
   ]);
 }
 
 function render(): void {
-  app.replaceChildren(
-    el('h1', { textContent: 'Amazon Exporter for YNAB' }),
+  const sections = [
+    el('h1', { textContent: 'Amazon Exporter for Actual Budget' }),
+    renderConnection(),
     renderSettings(),
     renderAmazon(),
     renderSync(),
     renderFooter(),
-  );
+  ].filter((x): x is HTMLElement => x !== null);
+  app.replaceChildren(...sections);
 }
 
 browser.storage.onChanged.addListener(async (changes, area) => {
@@ -308,13 +385,12 @@ browser.storage.onChanged.addListener(async (changes, area) => {
 });
 
 (async () => {
-  [settings, state, amazonGranted, ynabConnected] = await Promise.all([
+  [settings, state, amazonGranted] = await Promise.all([
     getSettings(),
     getState(),
     browser.permissions.contains({ origins: AMAZON_ORIGINS }),
-    isConnected(),
   ]);
   render();
-  await loadBudgets();
+  await loadAccounts();
   render();
 })();

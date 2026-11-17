@@ -4,19 +4,22 @@
 import { load } from 'cheerio/slim';
 import {
   buildNextPageBody,
+  findDate,
+  findMoney,
   parseInvoice,
   parseTransactionsPage,
 } from '../lib/amazon';
 import {
-  buildMemo,
-  buildRefundMemo,
+  buildNotes,
+  buildRefundNotes,
   buildSplits,
+  combineNotes,
   findOriginalTransaction,
   matchCharges,
   matchRefunds,
 } from '../lib/matcher';
 import type { AmazonCharge, AmazonOrder } from '../lib/amazon';
-import type { YnabTransaction } from '../lib/ynab';
+import type { ActualTransaction } from '../lib/actual';
 
 let failures = 0;
 function check(name: string, cond: boolean, detail?: unknown) {
@@ -35,20 +38,20 @@ const transactionsHtml = `
 <form method="post" action="/cpe/yourpayments/transactions">
   <input type="hidden" name="ppw-widgetState" value="STATE_TOKEN_123" />
   <input type="hidden" name="ie" value="UTF-8" />
-  <div class="apx-transaction-date-container"><span>June 28, 2026</span></div>
+  <div class="apx-transaction-date-container"><span>28 de junio de 2026</span></div>
   <div class="apx-transactions-line-item-component-container">
-    <div class="a-row"><span class="a-size-base-plus a-text-bold">Prime Visa ****1234</span>
-      <span class="a-size-base-plus a-text-bold">-$70.32</span></div>
-    <div class="a-row"><a class="a-link-normal" href="/gp/css/summary/edit.html?orderID=113-1111111-1111111">Order #113-1111111-1111111</a></div>
+    <div class="a-row"><span class="a-size-base-plus a-text-bold">Visa ****1234</span>
+      <span class="a-size-base-plus a-text-bold">-70,32 €</span></div>
+    <div class="a-row"><a class="a-link-normal" href="/gp/css/summary/edit.html?orderID=403-1111111-1111111">Pedido n.º 403-1111111-1111111</a></div>
   </div>
   <div class="apx-transactions-line-item-component-container">
-    <div class="a-row"><span>Prime Visa ****1234</span><span>-$27.39</span></div>
-    <div class="a-row"><a href="#">Order #113-2222222-2222222</a></div>
+    <div class="a-row"><span>Visa ****1234</span><span>-1.027,39 €</span></div>
+    <div class="a-row"><a href="#">Pedido n.º 403-2222222-2222222</a></div>
   </div>
-  <div class="apx-transaction-date-container"><span>June 25, 2026</span></div>
+  <div class="apx-transaction-date-container"><span>25 de junio de 2026</span></div>
   <div class="apx-transactions-line-item-component-container">
-    <div class="a-row"><span>Prime Visa ****1234</span><span>$12.50</span></div>
-    <div class="a-row"><a href="#">Order #113-3333333-3333333</a></div>
+    <div class="a-row"><span>Visa ****1234</span><span>12,50 €</span></div>
+    <div class="a-row"><a href="#">Pedido n.º 403-3333333-3333333</a></div>
   </div>
   <span class="a-button a-button-span12">
     <input class="a-button-input" type="submit"
@@ -63,14 +66,14 @@ check('two charges parsed', page.charges.length === 2, page.charges);
 check('one credit parsed', page.credits.length === 1, page.credits);
 check(
   'credit fields',
-  page.credits[0]?.orderId === '113-3333333-3333333' &&
+  page.credits[0]?.orderId === '403-3333333-3333333' &&
     page.credits[0]?.date === '2026-06-25' &&
     page.credits[0]?.amount === 12.5,
   page.credits[0],
 );
 check(
   'charge fields',
-  page.charges[0]?.orderId === '113-1111111-1111111' &&
+  page.charges[0]?.orderId === '403-1111111-1111111' &&
     page.charges[0]?.date === '2026-06-28' &&
     page.charges[0]?.amount === 70.32,
   page.charges[0],
@@ -85,6 +88,21 @@ check(
   page.charges[1]?.date === '2026-06-28',
   page.charges[1],
 );
+check('thousands separator', page.charges[1]?.amount === 1027.39, page.charges[1]);
+
+// --- locale helpers ---
+
+check('es long date', findDate('Pedido realizado el 3 de marzo de 2026') === '2026-03-03');
+check('es short date', findDate('3 mar. 2026') === '2026-03-03');
+check('en US date', findDate('Order placed March 3, 2026') === '2026-03-03');
+check('en GB date', findDate('3 March 2026') === '2026-03-03');
+check('no date', findDate('12 artículos 2026') === null);
+check('money es', findMoney('Total: 1.234,56 €')?.amount === 1234.56);
+check('money EUR prefix', findMoney('EUR 49,99')?.amount === 49.99);
+check('money en', findMoney('€49.99')?.amount === 49.99);
+check('money negative', findMoney('-12,50 €')?.negative === true);
+check('money positive', findMoney('12,50 €')?.negative === false);
+check('money ignores card digits', findMoney('Visa ****1234 -7,00 €')?.amount === 7);
 
 const nextBody = buildNextPageBody($txn);
 check('next page body built', nextBody !== null);
@@ -102,20 +120,21 @@ check('no next page on last page', buildNextPageBody(lastPage$) === null);
 
 const invoiceHtml = `
 <html><body>
-  <b>Order Placed:</b> June 12, 2026<br/>
-  <b>Amazon.com order number:</b> 112-1234567-7654321
+  <b>Pedido realizado el:</b> 12 de junio de 2026<br/>
+  <b>Número de pedido de Amazon.es:</b> 402-1234567-7654321
   <table>
-    <tr><td><b>Items Ordered</b></td><td>Price</td></tr>
-    <tr><td><i>Echo Dot (5th Gen) Smart Speaker</i><br/>Sold by Amazon.com</td><td>$49.99</td></tr>
-    <tr><td><i>Anker USB-C Cable 6ft (2-pack)</i></td><td>$12.99</td></tr>
+    <tr><td><b>Artículos pedidos</b></td><td>Precio</td></tr>
+    <tr><td><i>Echo Dot (5.ª generación) Altavoz inteligente</i><br/>Vendido por Amazon EU S.à r.l.</td><td>EUR 49,99</td></tr>
+    <tr><td><i>Cable USB-C Anker 1,8 m (pack de 2)</i></td><td>EUR 12,99</td></tr>
   </table>
   <table>
-    <tr><td>Item(s) Subtotal:</td><td>$62.98</td></tr>
-    <tr><td><b>Grand Total:</b></td><td><b>$67.39</b></td></tr>
+    <tr><td>Subtotal de artículos:</td><td>EUR 62,98</td></tr>
+    <tr><td>Envío:</td><td>EUR 4,41</td></tr>
+    <tr><td><b>Total general:</b></td><td><b>EUR 67,39</b></td></tr>
   </table>
 </body></html>`;
 
-const order = parseInvoice(invoiceHtml, '112-1234567-7654321');
+const order = parseInvoice(invoiceHtml, '402-1234567-7654321');
 check('legacy invoice parses', order !== null);
 check('legacy date', order?.date === '2026-06-12', order?.date);
 check('legacy total', order?.total === 67.39, order?.total);
@@ -130,34 +149,37 @@ check(
 
 const modernHtml = `
 <html><body>
-  <div class="" data-component="orderDateLabel"><span>Order placed</span></div>
+  <div class="" data-component="orderDateLabel"><span>Pedido realizado</span></div>
   <div class="" data-component="orderDate">
-    <span>June 28, 2026 <i class="a-icon a-icon-text-separator" role="presentation"></i></span>
+    <span>28 de junio de 2026 <i class="a-icon a-icon-text-separator" role="presentation"></i></span>
   </div>
   <div class="" data-component="itemTitle">
-    <div class="a-row"><a class="a-link-normal" href="/dp/B09XN6MQWP?ref_=x">15 Pack 5 Gallon Mylar Bags with Oxygen Absorbers</a></div>
+    <div class="a-row"><a class="a-link-normal" href="/dp/B09XN6MQWP?ref_=x">Bolsas de vacío para ropa, pack de 15</a></div>
   </div>
   <div class="" data-component="chargeSummary">
     <div class="a-row od-line-item-row">
-      <span class="a-text-bold"><span>Grand Total:</span></span>
+      <span>Subtotal:</span><span>28,98 €</span>
+    </div>
+    <div class="a-row od-line-item-row">
+      <span class="a-text-bold"><span>Importe total:</span></span>
       <span class="a-text-bold">
-        $28.98
+        28,98 €
       </span>
     </div>
   </div>
 </body></html>`;
 
-const modern = parseInvoice(modernHtml, '113-5256529-7477024');
+const modern = parseInvoice(modernHtml, '405-5256529-7477024');
 check('modern invoice parses', modern !== null);
 check('modern date', modern?.date === '2026-06-28', modern?.date);
 check('modern total', modern?.total === 28.98, modern?.total);
 check(
   'modern item',
-  modern?.items[0]?.name === '15 Pack 5 Gallon Mylar Bags with Oxygen Absorbers',
+  modern?.items[0]?.name === 'Bolsas de vacío para ropa, pack de 15',
   modern?.items,
 );
 
-const garbage = parseInvoice('<html><body><h2>We\'re sorry!</h2></body></html>', 'x');
+const garbage = parseInvoice('<html><body><h2>Lo sentimos</h2></body></html>', 'x');
 check('unparseable invoice returns null', garbage === null);
 
 // --- matchCharges ---
@@ -167,17 +189,20 @@ const txn = (
   date: string,
   amount: number,
   payee: string,
-  memo: string | null = null,
+  notes: string | null = null,
   category: string | null = null,
-): YnabTransaction => ({
+): ActualTransaction => ({
   id,
+  account: 'acc1',
   date,
   amount,
+  payee: `payee-${payee}`,
   payee_name: payee,
-  memo,
-  cleared: 'cleared',
-  approved: true,
+  imported_payee: null,
+  notes,
+  category: category ? `cat-${category}` : null,
   category_name: category,
+  cleared: true,
 });
 
 const charge = (
@@ -195,13 +220,13 @@ const charges = [
   charge('D', '2026-06-23', 15.0),
 ];
 
-const txns: YnabTransaction[] = [
-  txn('t1', '2026-06-13', -67390, 'Amazon.com'),
-  txn('t2', '2026-06-16', -23500, 'AMZN Mktp US'),
-  txn('t3', '2026-06-21', -99990, 'Costco'), // wrong payee
-  txn('t4', '2026-06-14', -67390, 'Amazon.com', 'already has memo'),
-  txn('t5', '2026-06-23', -10000, 'Amazon.com'),
-  txn('t6', '2026-06-24', -15000, 'Amazon.com'),
+const txns: ActualTransaction[] = [
+  txn('t1', '2026-06-13', -6739, 'Amazon'),
+  txn('t2', '2026-06-16', -2350, 'AMZN Mktp ES'),
+  txn('t3', '2026-06-21', -9999, 'Mercadona'), // wrong payee
+  txn('t4', '2026-06-14', -6739, 'Amazon', 'Echo Dot [111-1234567-7654321]'),
+  txn('t5', '2026-06-23', -1000, 'Amazon'),
+  txn('t6', '2026-06-24', -1500, 'Amazon'),
 ];
 
 const matches = matchCharges(charges, txns);
@@ -209,6 +234,21 @@ check('four matches', matches.length === 4, matches.map((m) => m.charge.orderId)
 check(
   'A matched to t1',
   matches.some((m) => m.charge.orderId === 'A' && m.txn.id === 't1'),
+);
+check(
+  'already-processed txn (order id in notes) is skipped',
+  !matches.some((m) => m.txn.id === 't4'),
+);
+check(
+  'bank-sync notes do not block a match',
+  matchCharges([charge('N', '2026-06-12', 5)], [
+    txn('t12', '2026-06-14', -500, 'Pago En Www.Amazon*L86y16ea5', 'Compra con tarjeta ING'),
+  ]).length === 1,
+);
+check(
+  'existing notes are kept after ours',
+  combineNotes('Echo Dot [1]', ' Compra ING ') === 'Echo Dot [1] · Compra ING' &&
+    combineNotes('Echo Dot [1]', null) === 'Echo Dot [1]',
 );
 check(
   'C unmatched (payee filter)',
@@ -221,22 +261,34 @@ check(
 
 // one txn never claimed twice
 const dupCharges = [charge('X', '2026-06-12', 10), charge('Y', '2026-06-12', 10)];
-const oneTxn = [txn('t9', '2026-06-13', -10000, 'Amazon.com')];
+const oneTxn = [txn('t9', '2026-06-13', -1000, 'Amazon')];
+check(
+  'imported payee matches when payee is unrelated',
+  matchCharges([charge('Z', '2026-06-12', 10)], [
+    { ...txn('t10', '2026-06-13', -1000, 'Compras'), imported_payee: 'AMAZON.ES*AB12CD' },
+  ]).length === 1,
+);
+check(
+  'transfers are never matched',
+  matchCharges([charge('Z', '2026-06-12', 10)], [
+    { ...txn('t11', '2026-06-13', -1000, 'Amazon'), transfer_id: 'x' },
+  ]).length === 0,
+);
 check('one-to-one claiming', matchCharges(dupCharges, oneTxn).length === 1);
 
-const longMemo = buildMemo(
+const longMemo = buildNotes(
   Array.from({ length: 60 }, (_, i) => `Item number ${i} with a long name`),
   '111-1234567-7654321',
 );
-check('memo truncated', longMemo.length <= 480, longMemo.length);
+check('notes truncated', longMemo.length <= 500, longMemo.length);
 check(
   'order id survives truncation',
   longMemo.endsWith(' [111-1234567-7654321]'),
   longMemo.slice(-30),
 );
 check(
-  'short memo has order id',
-  buildMemo(['Echo Dot'], '111-0000000-0000000') ===
+  'short notes have order id',
+  buildNotes(['Echo Dot'], '111-0000000-0000000') ===
     'Echo Dot [111-0000000-0000000]',
 );
 
@@ -247,18 +299,18 @@ const refundOrder: AmazonOrder = {
   date: '2026-06-10',
   total: 67.39,
   items: [
-    { name: 'Echo Dot (5th Gen) Smart Speaker', price: 49.99 },
-    { name: 'Anker USB-C Cable 6ft (2-pack)', price: 12.99 },
+    { name: 'Echo Dot', price: 49.99 },
+    { name: 'Cable USB-C', price: 12.99 },
   ],
 };
 
 const refundTxns = [
-  txn('r1', '2026-06-26', 53740, 'Amazon.com'),
-  txn('r2', '2026-06-26', -53740, 'Amazon.com'), // outflow, must not match
+  txn('r1', '2026-06-26', 4999, 'Amazon'),
+  txn('r2', '2026-06-26', -4999, 'Amazon'), // outflow, must not match
 ];
 const refundMatches = matchRefunds(
   [
-    { orderId: refundOrder.id, date: '2026-06-25', amount: 53.74, paymentMethod: '' },
+    { orderId: refundOrder.id, date: '2026-06-25', amount: 49.99, paymentMethod: '' },
   ],
   refundTxns,
 );
@@ -268,25 +320,25 @@ check(
   refundMatches,
 );
 
-const fullRefund = buildRefundMemo(refundOrder, 67.39, 'Electronics');
+const fullRefund = buildRefundNotes(refundOrder, 67.39, 'Electrónica');
 check(
-  'full refund memo lists items and category',
+  'full refund notes list items and category',
   fullRefund ===
-    'Refund: Echo Dot (5th Gen) Smart Speaker, Anker USB-C Cable 6ft (2-pack) → was: Electronics [111-5555555-5555555]',
+    'Refund: Echo Dot, Cable USB-C → was: Electrónica [111-5555555-5555555]',
   fullRefund,
 );
 
-const itemRefund = buildRefundMemo(refundOrder, 53.74, null);
+const itemRefund = buildRefundNotes(refundOrder, 49.99, null);
 check(
   'partial refund names the single price-matched item',
-  itemRefund === 'Refund: Echo Dot (5th Gen) Smart Speaker [111-5555555-5555555]',
+  itemRefund === 'Refund: Echo Dot [111-5555555-5555555]',
   itemRefund,
 );
 
-const ambiguousRefund = buildRefundMemo(refundOrder, 30.0, null);
+const ambiguousRefund = buildRefundNotes(refundOrder, 30.0, null);
 check(
   'ambiguous partial refund falls back to item list',
-  ambiguousRefund.startsWith('Partial refund of $67.39 order:') &&
+  ambiguousRefund.startsWith('Partial refund of €67.39 order:') &&
     ambiguousRefund.includes('Echo Dot'),
   ambiguousRefund,
 );
@@ -294,8 +346,8 @@ check(
 // --- findOriginalTransaction ---
 
 const originalTxns = [
-  txn('o1', '2026-06-11', -67390, 'Amazon.com', 'stuff [111-5555555-5555555]', 'Electronics'),
-  txn('o2', '2026-06-11', -67390, 'Amazon.com', null, 'Household'),
+  txn('o1', '2026-06-11', -6739, 'Amazon', 'cosas [111-5555555-5555555]', 'Electrónica'),
+  txn('o2', '2026-06-11', -6739, 'Amazon', null, 'Hogar'),
 ];
 check(
   'original found by order id in memo',
@@ -308,7 +360,7 @@ check(
 check(
   'no original when nothing matches',
   findOriginalTransaction(refundOrder, [
-    txn('o3', '2026-06-11', -10000, 'Amazon.com'),
+    txn('o3', '2026-06-11', -1000, 'Amazon'),
   ]) === null,
 );
 
@@ -316,17 +368,17 @@ check(
 
 const splits = buildSplits(refundOrder, 67.39);
 check(
-  'splits: item amounts plus tax remainder',
+  'splits: item amounts plus shipping remainder',
   splits?.length === 3 &&
-    splits[0].amount === -49990 &&
-    splits[1].amount === -12990 &&
-    splits[2].amount === -4410 &&
-    splits[2].memo === 'Tax & shipping',
+    splits[0].amount === -4999 &&
+    splits[1].amount === -1299 &&
+    splits[2].amount === -441 &&
+    splits[2].notes === 'Shipping & other charges',
   splits,
 );
 check(
   'splits sum to the charge',
-  splits?.reduce((s, x) => s + x.amount, 0) === -67390,
+  splits?.reduce((s, x) => s + x.amount, 0) === -6739,
 );
 check('no splits for single item', buildSplits({ ...refundOrder, items: [refundOrder.items[0]] }, 67.39) === null);
 check('no splits when charge is not the order total', buildSplits(refundOrder, 49.99) === null);

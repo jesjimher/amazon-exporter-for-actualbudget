@@ -1,3 +1,4 @@
+import type { ActualConfig } from './actual';
 import type { MatchProposal } from './matcher';
 import type { AmazonCharge, DebugCapture, ScanCounts } from './amazon';
 
@@ -10,13 +11,23 @@ export interface ScanDebug {
     date: string;
     amount: number;
     payee: string;
-    hasMemo: boolean;
+    notes: string;
+    /** Notes already carry an Amazon order ID */
+    processed: boolean;
   }[];
 }
 
 export interface Settings {
-  budgetId: string;
-  budgetName: string;
+  /** Base URL of actual-http-api, e.g. https://actual-api.example.com */
+  actualUrl: string;
+  apiKey: string;
+  budgetSyncId: string;
+  /** Only for end-to-end encrypted budgets */
+  encryptionPassword: string;
+  /** Accounts where Amazon charges show up (cards, bank accounts) */
+  accountIds: string[];
+  /** Turn multi-item charges into per-item splits (recreates the txn) */
+  splitsEnabled: boolean;
   year: number | null; // null = recent orders (no year filter)
   maxDays: number;
   orderLimit: number;
@@ -36,8 +47,12 @@ export interface SyncState {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  budgetId: '',
-  budgetName: '',
+  actualUrl: '',
+  apiKey: '',
+  budgetSyncId: '',
+  encryptionPassword: '',
+  accountIds: [],
+  splitsEnabled: true,
   year: null,
   maxDays: 7,
   orderLimit: 50,
@@ -60,6 +75,15 @@ const STATE_KEY = 'syncState';
 export async function getSettings(): Promise<Settings> {
   const stored = await browser.storage.local.get(SETTINGS_KEY);
   return { ...DEFAULT_SETTINGS, ...(stored[SETTINGS_KEY] ?? {}) };
+}
+
+export function actualConfig(settings: Settings): ActualConfig {
+  return {
+    baseUrl: settings.actualUrl,
+    apiKey: settings.apiKey,
+    budgetSyncId: settings.budgetSyncId,
+    encryptionPassword: settings.encryptionPassword || undefined,
+  };
 }
 
 export async function saveSettings(settings: Settings): Promise<void> {

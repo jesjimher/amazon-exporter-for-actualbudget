@@ -1,5 +1,5 @@
 /* Run parseInvoice against real captured pages:
- *   npx tsx scripts/parse-captures.ts ~/Downloads/ynab-amazon-debug.json */
+ *   npx tsx scripts/parse-captures.ts ~/Downloads/actual-amazon-debug.json */
 import { readFileSync } from 'node:fs';
 import { parseInvoice } from '../lib/amazon';
 
@@ -9,8 +9,11 @@ if (!file) {
   process.exit(1);
 }
 
-const captures: { orderId: string; html: string }[] = JSON.parse(
-  readFileSync(file, 'utf8'),
+type Capture = { orderId: string; html: string };
+// Accepts the popup's export ({ captures, scanDebug }) or a bare array.
+const parsed: Capture[] | { captures: Capture[] } = JSON.parse(readFileSync(file, 'utf8'));
+const captures = (Array.isArray(parsed) ? parsed : parsed.captures).filter(
+  (c) => c.orderId !== '(transactions page)',
 );
 
 let failures = 0;
@@ -18,8 +21,8 @@ for (const c of captures) {
   const order = parseInvoice(c.html, c.orderId);
   if (order) {
     console.log(
-      `ok   ${c.orderId}: ${order.date} $${order.total} — ${order.items
-        .map((i) => `${i.name.slice(0, 50)}${i.price !== null ? ` ($${i.price})` : ''}`)
+      `ok   ${c.orderId}: ${order.date} ${order.total} € — ${order.items
+        .map((i) => `${i.name.slice(0, 50)}${i.price !== null ? ` (${i.price} €)` : ''}`)
         .join(' | ')}`,
     );
   } else {

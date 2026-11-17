@@ -132,3 +132,24 @@ ul.proposals li.applied {
 .muted {
   opacity: 0.7;
 }
+
+label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  font-weight: normal;
+}
+
+.accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.proposal-splits {
+  margin: 2px 0 0;
+  padding-left: 16px;
+  opacity: 0.8;
+}
