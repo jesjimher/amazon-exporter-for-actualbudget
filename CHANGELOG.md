@@ -7,14 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- Amazon store selector, with experimental support for stores other than amazon.es.
-
 ## [0.3.0] - 2026-12-15
 
 ### Added
 
+- Amazon store selector, with experimental support for stores other than amazon.es.
 - "Already in Actual" status for charges applied earlier.
 
 ### Changed
