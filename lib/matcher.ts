@@ -57,10 +57,10 @@ export function isAmazonPayee(t: ActualTransaction): boolean {
   return AMAZON_PAYEE_PATTERN.test(`${t.payee_name ?? ''} ${t.imported_payee ?? ''}`);
 }
 
-/** Append the order ID and cap the length, truncating the body (never the
- * order ID) when over. */
-function withOrderId(body: string, orderId: string): string {
-  const suffix = ` [${orderId}]`;
+/** Append `tail` and the order ID and cap the length. Only the body is
+ * truncated when over; the tail and the order ID always survive. */
+function withOrderId(body: string, orderId: string, tail = ''): string {
+  const suffix = `${tail} [${orderId}]`;
   const max = NOTES_MAX_LENGTH - suffix.length;
   if (body.length > max) {
     body = body.slice(0, max - 1) + '…';
@@ -96,10 +96,8 @@ export function buildRefundNotes(
         ? `Refund: ${priced[0].name}`
         : `Partial refund of ${formatEuros(order.total)} order: ${names.join(', ')}`;
   }
-  if (originalCategory) {
-    body += ` → was: ${originalCategory}`;
-  }
-  return withOrderId(body, order.id);
+  // The category tail is how the original purchase's category is recovered, so truncation never cuts it.
+  return withOrderId(body, order.id, originalCategory ? ` → was: ${originalCategory}` : '');
 }
 
 /** Per-item splits for a charge, plus a shipping/adjustment remainder. Only

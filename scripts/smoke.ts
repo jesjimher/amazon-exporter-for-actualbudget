@@ -343,6 +343,22 @@ check(
   ambiguousRefund,
 );
 
+const longOrder: AmazonOrder = {
+  ...refundOrder,
+  items: Array.from({ length: 12 }, (_, n) => ({
+    name: `Long item name number ${n} with plenty of descriptive words in it`,
+    price: 5,
+  })),
+};
+const longRefund = buildRefundNotes(longOrder, 30.0, 'Groceries');
+check(
+  'truncated refund notes keep the category tail and order ID',
+  longRefund.length <= 500 &&
+    longRefund.includes('…') &&
+    longRefund.endsWith(' → was: Groceries [111-5555555-5555555]'),
+  longRefund,
+);
+
 // --- findOriginalTransaction ---
 
 const originalTxns = [
