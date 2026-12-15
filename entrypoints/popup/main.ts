@@ -344,12 +344,22 @@ function renderSync(): HTMLElement {
           p.orderDate === c.date &&
           Math.abs(p.orderTotal - c.amount) < 0.005,
       );
+      // Applied earlier: our notes carry the order ID, so the matcher skips
+      // that transaction. The amount check tells split-shipment charges apart.
+      const wantCents = (c.kind === 'refund' ? 1 : -1) * Math.round(c.amount * 100);
+      const inActual =
+        !matched &&
+        state.scanDebug!.candidates.some(
+          (t) => t.processed && t.amount === wantCents && t.notes.includes(`[${c.orderId}]`),
+        );
       const status = c.orderId.startsWith('D0')
         ? 'digital, skipped'
         : matched
           ? 'matched'
-          : 'no matching transaction';
-      return el('li', { className: matched ? '' : 'muted' }, [
+          : inActual
+            ? 'already in Actual'
+            : 'no matching transaction';
+      return el('li', { className: matched || inActual ? '' : 'muted' }, [
         `${c.date} · ${c.kind === 'refund' ? '+' : '−'}${formatEuros(c.amount)} · ${c.orderId} · ${status}`,
       ]);
     });
