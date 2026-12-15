@@ -16,6 +16,7 @@ CI (`.github/workflows/ci.yml`) runs smoke, typecheck and build. A `v*` tag publ
 ## Architecture
 
 - `lib/amazon.ts`: fetching (session cookies, from the service worker) and cheerio parsing of the transactions page (`/cpe/yourpayments/transactions`, as markup or `__NEXT_DATA__` JSON) and of invoices (`/gp/css/summary/print.html`). This is **the fragile part**. The helpers `findDate`, `findMoney` and `parseDecimal` handle amazon.es in Spanish and English (`28 de junio de 2026`, `June 28, 2026`, `1.234,56 €`, `EUR 49,99`, `€49.99`). Card last-4 digits are stripped before amount parsing, because `text()` can glue `****1234` onto the amount.
+  - Prefer structure over translated text. In the JSON page, `transactionKey` (`charge|EUR|49.75|<order id>`) gives kind, currency, amount and order ID independently of the UI language; only `formattedDate` still needs text parsing. On invoices, the total falls back to the last bold amount in `data-component="chargeSummary"` when no known label matches, and the order date is optional (it only feeds the refund fallback in `findOriginalTransaction`).
 - `lib/matcher.ts`: one-to-one matching with these rules:
   - exact amount, within a -1 to +N day window;
   - payee `/amazon|amzn/i`, checked in `payee_name` or `imported_payee`;
