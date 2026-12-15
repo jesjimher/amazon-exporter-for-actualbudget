@@ -1,12 +1,12 @@
 # Privacy policy
 
-**Last updated: November 17, 2026**
+**Last updated: December 15, 2026**
 
 Amazon Exporter for Actual Budget is a browser extension that runs entirely on your device. There is no backend server, no analytics, and no third-party service of any kind.
 
 ## What data the extension accesses
 
-- **Amazon order data.** With your permission, the extension reads pages from amazon.es using your existing browser login. It reads the card transactions page (charge and refund amounts, dates, order IDs, payment method last 4 digits) and order invoices (item names and prices).
+- **Amazon order data.** With your permission, the extension reads pages from the Amazon store you pick in the popup (for example amazon.es) using your existing browser login. It asks for access only to that store's domain. It reads the card transactions page (charge and refund amounts, dates, order IDs, payment method last 4 digits) and order invoices (item names and prices).
 - **Actual Budget data.** Through your own actual-http-api server, the extension reads your budget's accounts, payees, categories and transactions. Only when you click Apply, it writes transaction notes and creates splits. A split is made by creating the split transaction and deleting the original.
 
 ## What data the extension stores
@@ -14,14 +14,14 @@ Amazon Exporter for Actual Budget is a browser extension that runs entirely on y
 All storage is the extension's local browser storage on your device:
 
 - Your actual-http-api server URL and API key, the budget Sync ID and, if you enter it, the budget's encryption password
-- Your selected accounts and scan settings
+- Your selected Amazon store, accounts and scan settings
 - The results of the latest scan, including proposed notes and, for debugging, the raw HTML of Amazon pages that failed to parse
 
 Nothing is stored anywhere else.
 
 ## Where data is sent
 
-Data is sent to exactly two places, both at your direction: amazon.es (reads, using your existing session) and your own actual-http-api server (reads, plus the writes you approve). No data is sent to the extension's author or to any third party, and none is sold.
+Data is sent to exactly two places, both at your direction: the Amazon store you picked (reads, using your existing session) and your own actual-http-api server (reads, plus the writes you approve). No data is sent to the extension's author or to any third party, and none is sold.
 
 ## Data retention and deletion
 
