@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
+### Added
+
+- "Already in Actual" status for charges applied earlier.
+
+### Changed
+
+- Transactions are parsed independently of the page language.
+
+### Fixed
+
+- Invoices with an unrecognized date or total label are no longer rejected.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added
@@ -36,6 +50,7 @@ for Actual Budget and amazon.es.
 - Dry-run scans; nothing is written until Apply.
 - Debug data export.
 
-[Unreleased]: https://github.com/jesjimher/amazon-exporter-for-actualbudget/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/jesjimher/amazon-exporter-for-actualbudget/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/jesjimher/amazon-exporter-for-actualbudget/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jesjimher/amazon-exporter-for-actualbudget/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/jesjimher/amazon-exporter-for-actualbudget/releases/tag/v0.1.1
