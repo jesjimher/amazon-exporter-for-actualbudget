@@ -157,3 +157,8 @@ label.check {
   padding-left: 16px;
   opacity: 0.8;
 }
+
+.footer-links {
+  display: flex;
+  gap: 12px;
+}

@@ -22,6 +22,7 @@ import {
 
 const PRIVACY_URL =
   'https://github.com/jesjimher/amazon-exporter-for-actualbudget/blob/main/PRIVACY.md';
+const KOFI_URL = 'https://ko-fi.com/K5K82CH6K0';
 
 const app = document.getElementById('app')!;
 
@@ -475,7 +476,10 @@ function renderFooter(): HTMLElement {
     el('div', {}, [
       'Unofficial project, not affiliated with Actual Budget or Amazon.',
     ]),
-    el('a', { href: PRIVACY_URL, target: '_blank', textContent: 'Privacy policy' }),
+    el('div', { className: 'footer-links' }, [
+      el('a', { href: PRIVACY_URL, target: '_blank', rel: 'noopener', textContent: 'Privacy policy' }),
+      el('a', { href: KOFI_URL, target: '_blank', rel: 'noopener', textContent: '☕ Buy me a coffee' }),
+    ]),
   ]);
 }
 

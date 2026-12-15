@@ -27,6 +27,7 @@ CI (`.github/workflows/ci.yml`) runs smoke, typecheck and build. A `v*` tag publ
   It also builds the notes, refund notes and splits. Ours go first, existing notes after (`combineNotes`).
 - `lib/actual.ts`: REST client for [actual-http-api](https://github.com/jhonderson/actual-http-api). It sends the `x-api-key` header, and `budget-encryption-password` when set. Routes are `/v1/budgets/{syncId}/...`.
 - `lib/state.ts`: `Settings` and `SyncState` in `browser.storage.local`. `actualConfig()` builds the client config.
+- `scripts/third-party-licenses.ts`: Vite plugin, wired in `wxt.config.ts`, that writes `THIRD_PARTY_LICENSES.txt` into the build with the license of every npm package actually bundled.
 - `entrypoints/background.ts`: `runScan` (dry run, produces `MatchProposal[]` plus `scanDebug`) and `runApply`.
 - `entrypoints/popup/main.ts`: plain-DOM UI. Covers the connection, account selection, scan/apply, the list of found Amazon charges with their match status, and the debug export.
 

@@ -1,7 +1,9 @@
 import { defineConfig } from 'wxt';
 import { ALL_MARKETPLACE_ORIGINS } from './lib/marketplace';
+import { thirdPartyLicenses } from './scripts/third-party-licenses';
 
 export default defineConfig({
+  vite: () => ({ plugins: [thirdPartyLicenses()] }),
   manifest: {
     name: 'Amazon Exporter for Actual Budget',
     description:

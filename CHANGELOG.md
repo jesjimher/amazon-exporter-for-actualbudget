@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Optional Ko-fi donation link in the popup footer and the README.
+- `THIRD_PARTY_LICENSES.txt` in the build, with the licenses of the bundled npm packages.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

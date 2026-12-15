@@ -96,6 +96,10 @@ Fully client-side: no backend, no analytics, no third parties. See [PRIVACY.md](
 
 Unofficial project, not affiliated with Actual Budget or Amazon. The extension automates reading pages from your own Amazon account, and Amazon can change its markup at any time and break parsing. Review proposals before applying, and try it on a copy of your budget first.
 
+## Support
+
+If the extension saves you time, you can [buy me a coffee on Ko-fi](https://ko-fi.com/K5K82CH6K0). It's entirely optional: every feature is free.
+
 ## License
 
 [MIT](LICENSE). Based on the original work by Joe Paravisini.
