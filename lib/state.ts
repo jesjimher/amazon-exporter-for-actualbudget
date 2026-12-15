@@ -1,9 +1,12 @@
 import type { ActualConfig } from './actual';
 import type { MatchProposal } from './matcher';
 import type { AmazonCharge, DebugCapture, ScanCounts } from './amazon';
+import { DEFAULT_MARKETPLACE_ID } from './marketplace';
 
 /** Snapshot of both sides of the matching input, for debug export. */
 export interface ScanDebug {
+  /** Marketplace id the scan ran against; its currency formats the results */
+  marketplace: string;
   charges: AmazonCharge[];
   credits: AmazonCharge[];
   candidates: {
@@ -18,6 +21,8 @@ export interface ScanDebug {
 }
 
 export interface Settings {
+  /** Amazon store id, see MARKETPLACES */
+  marketplace: string;
   /** Base URL of actual-http-api, e.g. https://actual-api.example.com */
   actualUrl: string;
   apiKey: string;
@@ -47,6 +52,7 @@ export interface SyncState {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  marketplace: DEFAULT_MARKETPLACE_ID,
   actualUrl: '',
   apiKey: '',
   budgetSyncId: '',

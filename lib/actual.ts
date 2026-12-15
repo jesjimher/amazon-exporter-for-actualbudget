@@ -220,7 +220,8 @@ export async function convertToSplit(
   });
 }
 
-/** Convert a positive euro amount to Actual outflow cents (negative). */
-export function eurosToOutflowCents(euros: number): number {
-  return -Math.round(euros * 100);
+/** Convert a positive amount to Actual outflow cents (negative). Actual
+ * stores every currency as an integer with two implied decimals. */
+export function amountToOutflowCents(amount: number): number {
+  return -Math.round(amount * 100);
 }

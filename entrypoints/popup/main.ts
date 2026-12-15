@@ -1,11 +1,16 @@
-import { AMAZON_LOGIN_URL, AMAZON_ORIGINS } from '@/lib/amazon';
+import { amazonLoginUrl } from '@/lib/amazon';
 import {
   getAccounts,
   isConfigured,
   serverOriginPattern,
   type ActualAccount,
 } from '@/lib/actual';
-import { formatEuros } from '@/lib/matcher';
+import {
+  MARKETPLACES,
+  formatMoney,
+  getMarketplace,
+  marketplaceOrigins,
+} from '@/lib/marketplace';
 import {
   actualConfig,
   getSettings,
@@ -40,6 +45,18 @@ function el<K extends keyof HTMLElementTagNameMap>(
   Object.assign(node, props);
   node.append(...children);
   return node;
+}
+
+function marketplace() {
+  return getMarketplace(settings.marketplace);
+}
+
+/** Results are shown in the currency of the store they were scanned from. */
+function money(amount: number): string {
+  return formatMoney(
+    amount,
+    getMarketplace(state.scanDebug?.marketplace ?? settings.marketplace).currency,
+  );
 }
 
 async function loadAccounts(): Promise<void> {
@@ -251,24 +268,43 @@ function renderSettings(): HTMLElement | null {
 }
 
 function renderAmazon(): HTMLElement {
+  const store = marketplace();
+  const storeSelect = el('select');
+  for (const m of MARKETPLACES) {
+    storeSelect.append(
+      el('option', { value: m.id, textContent: m.domain, selected: m.id === store.id }),
+    );
+  }
+  storeSelect.addEventListener('change', async () => {
+    settings.marketplace = storeSelect.value;
+    await saveSettings(settings);
+    amazonGranted = await browser.permissions.contains({
+      origins: marketplaceOrigins(marketplace()),
+    });
+    render();
+  });
+  const storeLabel = el('label', {}, ['Amazon store', storeSelect]);
+
   if (amazonGranted) {
     return el('section', {}, [
       el('div', {}, [
         'Amazon access granted. ',
-        el('span', { className: 'muted' }, ['Stay signed in to amazon.es in this browser.']),
+        el('span', { className: 'muted' }, [`Stay signed in to ${store.domain} in this browser.`]),
       ]),
+      storeLabel,
     ]);
   }
   const connectBtn = el('button', { className: 'primary', textContent: 'Connect Amazon' });
   connectBtn.addEventListener('click', async () => {
-    amazonGranted = await browser.permissions.request({ origins: AMAZON_ORIGINS });
+    amazonGranted = await browser.permissions.request({ origins: marketplaceOrigins(store) });
     if (amazonGranted) {
-      await browser.tabs.create({ url: AMAZON_LOGIN_URL });
+      await browser.tabs.create({ url: amazonLoginUrl(store) });
     }
     render();
   });
   return el('section', {}, [
-    el('div', {}, ['Grant access to read your amazon.es order history.']),
+    el('div', {}, [`Grant access to read your ${store.domain} order history.`]),
+    storeLabel,
     connectBtn,
   ]);
 }
@@ -360,7 +396,7 @@ function renderSync(): HTMLElement {
             ? 'already in Actual'
             : 'no matching transaction';
       return el('li', { className: matched || inActual ? '' : 'muted' }, [
-        `${c.date} · ${c.kind === 'refund' ? '+' : '−'}${formatEuros(c.amount)} · ${c.orderId} · ${status}`,
+        `${c.date} · ${c.kind === 'refund' ? '+' : '−'}${money(c.amount)} · ${c.orderId} · ${status}`,
       ]);
     });
     children.push(
@@ -377,7 +413,7 @@ function renderSync(): HTMLElement {
       const applied = state.appliedTxnIds.includes(p.txnId);
       const body = el('div', { className: 'proposal-body' }, [
         el('div', { className: 'proposal-title' }, [
-          `${formatEuros(p.orderTotal)} · ${p.kind === 'refund' ? 'refunded' : 'charged'} ${p.orderDate} → txn ${p.txnDate}${p.splits ? ` · split ×${p.splits.length}` : ''}${applied ? ' · applied ✓' : ''}`,
+          `${money(p.orderTotal)} · ${p.kind === 'refund' ? 'refunded' : 'charged'} ${p.orderDate} → txn ${p.txnDate}${p.splits ? ` · split ×${p.splits.length}` : ''}${applied ? ' · applied ✓' : ''}`,
         ]),
         el('div', { className: 'proposal-memo' }, [p.notes]),
       ]);
@@ -387,7 +423,7 @@ function renderSync(): HTMLElement {
             'ul',
             { className: 'proposal-splits' },
             p.splits.map((s) =>
-              el('li', {}, [`${formatEuros(-s.amount / 100)} · ${s.notes}`]),
+              el('li', {}, [`${money(-s.amount / 100)} · ${s.notes}`]),
             ),
           ),
         );
@@ -453,11 +489,10 @@ browser.storage.onChanged.addListener(async (changes, area) => {
 });
 
 (async () => {
-  [settings, state, amazonGranted] = await Promise.all([
-    getSettings(),
-    getState(),
-    browser.permissions.contains({ origins: AMAZON_ORIGINS }),
-  ]);
+  [settings, state] = await Promise.all([getSettings(), getState()]);
+  amazonGranted = await browser.permissions.contains({
+    origins: marketplaceOrigins(marketplace()),
+  });
   render();
   await loadAccounts();
   connectionChecked = true;

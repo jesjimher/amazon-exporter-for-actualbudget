@@ -20,6 +20,7 @@ import {
   matchRefunds,
 } from '../lib/matcher';
 import type { AmazonCharge, AmazonOrder } from '../lib/amazon';
+import { formatMoney, getMarketplace, marketplaceOrigins } from '../lib/marketplace';
 import type { ActualTransaction } from '../lib/actual';
 
 let failures = 0;
@@ -173,12 +174,53 @@ check('es short date', findDate('3 mar. 2026') === '2026-03-03');
 check('en US date', findDate('Order placed March 3, 2026') === '2026-03-03');
 check('en GB date', findDate('3 March 2026') === '2026-03-03');
 check('no date', findDate('12 artículos 2026') === null);
+const dateCases: [string, string][] = [
+  ['de', 'Bestellt am 28. Juni 2026'],
+  ['de short', '28. Juni 2026'],
+  ['fr', 'Commande effectuée le 28 juin 2026'],
+  ['it', '28 giugno 2026'],
+  ['nl', '28 juni 2026'],
+  ['pl genitive', '28 czerwca 2026'],
+  ['sv', '28 juni 2026'],
+  ['tr', '28 Haziran 2026'],
+  ['pt-BR', '28 de junho de 2026'],
+  ['ja', '注文日 2026年6月28日'],
+];
+for (const [name, text] of dateCases) {
+  check(`date ${name}`, findDate(text) === '2026-06-28', findDate(text));
+}
+check('date fr 1er', findDate('1er juin 2026') === '2026-06-01', findDate('1er juin 2026'));
+check('date fr abbrev', findDate('3 févr. 2026') === '2026-02-03', findDate('3 févr. 2026'));
+check('date de März', findDate('3. März 2026') === '2026-03-03', findDate('3. März 2026'));
+check('date tr Ağustos', findDate('3 Ağustos 2026') === '2026-08-03', findDate('3 Ağustos 2026'));
+check('date es sept', findDate('3 sept. 2026') === '2026-09-03', findDate('3 sept. 2026'));
+check('date earliest in text wins', findDate('3 juin 2026 / 4 de julio de 2026') === '2026-06-03');
 check('money es', findMoney('Total: 1.234,56 €')?.amount === 1234.56);
 check('money EUR prefix', findMoney('EUR 49,99')?.amount === 49.99);
 check('money en', findMoney('€49.99')?.amount === 49.99);
 check('money negative', findMoney('-12,50 €')?.negative === true);
 check('money positive', findMoney('12,50 €')?.negative === false);
 check('money ignores card digits', findMoney('Visa ****1234 -7,00 €')?.amount === 7);
+check('money prefix sign', findMoney('-€49.75')?.amount === 49.75 && findMoney('-€49.75')?.negative === true);
+check('money GBP', findMoney('£1,234.50')?.amount === 1234.5);
+check('money CAD wins over $', findMoney('CA$ 12.00')?.amount === 12);
+check('money USD', findMoney('Grand Total: $99.99')?.amount === 99.99);
+check('money PLN space thousands', findMoney('1 234,56 zł')?.amount === 1234.56);
+check('money SEK nbsp thousands', findMoney('12\u00a0345,00 kr')?.amount === 12345);
+check('money fr narrow nbsp', findMoney('1\u202f027,39 €')?.amount === 1027.39);
+check('money BRL', findMoney('R$ 1.234,56')?.amount === 1234.56);
+check('money JPY no decimals', findMoney('￥12,345')?.amount === 12345);
+check('money TRY code', findMoney('TRY 49,90')?.amount === 49.9);
+check('money year before amount not merged', findMoney('junio de 2026 123,45 €')?.amount === 123.45);
+check('money code needs word boundary', findMoney('PEUR 5,00')?.amount === undefined);
+check(
+  'marketplaces',
+  getMarketplace('uk').domain === 'amazon.co.uk' &&
+    getMarketplace('nope').id === 'es' &&
+    marketplaceOrigins(getMarketplace('jp')).includes('https://www.amazon.co.jp/*') &&
+    formatMoney(12, 'GBP') === '£12.00' &&
+    formatMoney(12, 'EUR') === '€12.00',
+);
 
 const nextBody = buildNextPageBody($txn);
 check('next page body built', nextBody !== null);
@@ -256,7 +298,7 @@ check(
 );
 
 // Modern page in a language with no known labels (German): total from the
-// charge summary's bold row, no date required.
+// charge summary's bold row.
 const germanHtml = `
 <html><body>
   <div data-component="orderDate"><span>28. Juni 2026</span></div>
@@ -277,11 +319,16 @@ check(
   german?.total === 28.98 && german.items[0]?.price === 24.99,
   german,
 );
-check('invoice date is optional', german !== null && german.date === null, german?.date);
+check('german invoice date', german?.date === '2026-06-28', german?.date);
+const undated = parseInvoice(
+  germanHtml.replace(/<div data-component="orderDate">.*?<\/div>/, ''),
+  '302-4444444-4444444',
+);
+check('invoice date is optional', undated !== null && undated.date === null, undated?.date);
 check(
   'no order date: no amount fallback for the original purchase',
-  german !== null &&
-    findOriginalTransaction(german, [
+  undated !== null &&
+    findOriginalTransaction(undated, [
       {
         id: 'x', account: 'acc1', date: '2026-06-29', amount: -2898, payee: 'p',
         payee_name: 'Amazon', imported_payee: null, notes: null, category: null,
@@ -431,7 +478,7 @@ check(
   refundMatches,
 );
 
-const fullRefund = buildRefundNotes(refundOrder, 67.39, 'Electrónica');
+const fullRefund = buildRefundNotes(refundOrder, 67.39, 'Electrónica', 'EUR');
 check(
   'full refund notes list items and category',
   fullRefund ===
@@ -439,14 +486,14 @@ check(
   fullRefund,
 );
 
-const itemRefund = buildRefundNotes(refundOrder, 49.99, null);
+const itemRefund = buildRefundNotes(refundOrder, 49.99, null, 'EUR');
 check(
   'partial refund names the single price-matched item',
   itemRefund === 'Refund: Echo Dot [111-5555555-5555555]',
   itemRefund,
 );
 
-const ambiguousRefund = buildRefundNotes(refundOrder, 30.0, null);
+const ambiguousRefund = buildRefundNotes(refundOrder, 30.0, null, 'EUR');
 check(
   'ambiguous partial refund falls back to item list',
   ambiguousRefund.startsWith('Partial refund of €67.39 order:') &&
@@ -461,7 +508,7 @@ const longOrder: AmazonOrder = {
     price: 5,
   })),
 };
-const longRefund = buildRefundNotes(longOrder, 30.0, 'Groceries');
+const longRefund = buildRefundNotes(longOrder, 30.0, 'Groceries', 'EUR');
 check(
   'truncated refund notes keep the category tail and order ID',
   longRefund.length <= 500 &&

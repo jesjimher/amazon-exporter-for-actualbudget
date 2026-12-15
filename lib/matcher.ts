@@ -1,6 +1,7 @@
 import type { AmazonCharge, AmazonOrder } from './amazon';
+import { formatMoney } from './marketplace';
 import {
-  eurosToOutflowCents,
+  amountToOutflowCents,
   type ActualSplit,
   type ActualTransaction,
   type SplitSource,
@@ -9,20 +10,15 @@ import {
 /** Actual imposes no notes limit; this just keeps notes readable. */
 const NOTES_MAX_LENGTH = 500;
 const AMAZON_PAYEE_PATTERN = /amazon|amzn/i;
-/** amazon.es prices include VAT, so a refunded item's amount is its price
+/** EU store prices include VAT, so a refunded item's amount is its price
  * plus at most a small rounding/shipping difference. */
 const REFUND_TOLERANCE_RATE = 0.02;
-
-const euro = new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR' });
-export function formatEuros(amount: number): string {
-  return euro.format(amount);
-}
 
 export interface MatchProposal {
   kind: 'charge' | 'refund';
   orderId: string;
   orderDate: string; // charge/credit date
-  orderTotal: number; // charge/credit amount, euros
+  orderTotal: number; // charge/credit amount, store currency
   items: string[];
   txnId: string;
   txnDate: string;
@@ -79,6 +75,7 @@ export function buildRefundNotes(
   order: AmazonOrder,
   refundAmount: number,
   originalCategory: string | null,
+  currency: string,
 ): string {
   const names = order.items.map((i) => i.name);
   let body: string;
@@ -94,7 +91,7 @@ export function buildRefundNotes(
     body =
       priced.length === 1
         ? `Refund: ${priced[0].name}`
-        : `Partial refund of ${formatEuros(order.total)} order: ${names.join(', ')}`;
+        : `Partial refund of ${formatMoney(order.total, currency)} order: ${names.join(', ')}`;
   }
   // The category tail is how the original purchase's category is recovered, so truncation never cuts it.
   return withOrderId(body, order.id, originalCategory ? ` → was: ${originalCategory}` : '');
@@ -113,11 +110,11 @@ export function buildSplits(
   if (order.items.some((i) => i.price === null)) return null;
 
   const splits: ActualSplit[] = order.items.map((i) => ({
-    amount: eurosToOutflowCents(i.price!),
+    amount: amountToOutflowCents(i.price!),
     notes: i.name.length > NOTES_MAX_LENGTH ? i.name.slice(0, NOTES_MAX_LENGTH) : i.name,
   }));
   const remainder =
-    eurosToOutflowCents(chargeAmount) - splits.reduce((sum, s) => sum + s.amount, 0);
+    amountToOutflowCents(chargeAmount) - splits.reduce((sum, s) => sum + s.amount, 0);
   if (remainder > 0) return null; // item prices exceed the charge: discount/promo, don't guess
   if (remainder < 0) splits.push({ amount: remainder, notes: 'Shipping & other charges' });
   return splits;
@@ -206,7 +203,7 @@ export function findOriginalTransaction(
 
   const orderDate = order.date;
   if (!orderDate) return null;
-  const wantAmount = eurosToOutflowCents(order.total);
+  const wantAmount = amountToOutflowCents(order.total);
   const byAmount = outflows
     .filter((t) => {
       if (t.amount !== wantAmount) return false;

@@ -34,10 +34,11 @@ import {
   isConfigured,
   updateNotes,
 } from '@/lib/actual';
+import { getMarketplace } from '@/lib/marketplace';
 
-function errorMessage(err: unknown): string {
+function errorMessage(err: unknown, amazonDomain = 'Amazon'): string {
   if (err instanceof AmazonSessionError) {
-    return 'Not signed in to Amazon. Open amazon.es, sign in, then scan again.';
+    return `Not signed in to Amazon. Open ${amazonDomain}, sign in, then scan again.`;
   }
   if (err instanceof ActualAuthError) {
     return 'actual-http-api rejected the API key. Check the connection settings in the popup.';
@@ -48,6 +49,7 @@ function errorMessage(err: unknown): string {
 async function runScan(): Promise<void> {
   const settings = await getSettings();
   const config = actualConfig(settings);
+  const marketplace = getMarketplace(settings.marketplace);
   if (!isConfigured(config) || settings.accountIds.length === 0) {
     await setState({
       status: 'error',
@@ -73,6 +75,7 @@ async function runScan(): Promise<void> {
     const untilDate = settings.year ? `${settings.year}-12-31` : undefined;
 
     const { charges, credits, captures } = await fetchAmazonCharges({
+      marketplace,
       sinceDate,
       untilDate,
       limit: settings.orderLimit,
@@ -90,6 +93,7 @@ async function runScan(): Promise<void> {
     const transactions = await getTransactions(config, settings.accountIds, actualSince);
 
     const scanDebug = {
+      marketplace: marketplace.id,
       charges,
       credits,
       candidates: transactions.filter(isAmazonPayee).map((t) => ({
@@ -113,6 +117,7 @@ async function runScan(): Promise<void> {
       (refundMatches.length - refundsNonDigital.length);
 
     const { orders, captures: invoiceCaptures } = await fetchOrderDetails(
+      marketplace,
       [...nonDigital, ...refundsNonDigital].map((m) => m.charge.orderId),
       onProgress,
     );
@@ -154,7 +159,12 @@ async function runScan(): Promise<void> {
         txnDate: txn.date,
         txnPayee: txn.payee_name ?? txn.imported_payee ?? '',
         notes: combineNotes(
-          buildRefundNotes(order, credit.amount, original?.category_name ?? null),
+          buildRefundNotes(
+            order,
+            credit.amount,
+            original?.category_name ?? null,
+            marketplace.currency,
+          ),
           txn.notes,
         ),
         source: splitSource(txn),
@@ -178,7 +188,7 @@ async function runScan(): Promise<void> {
       lastScanAt: new Date().toISOString(),
     });
   } catch (err) {
-    await setState({ status: 'error', message: errorMessage(err) });
+    await setState({ status: 'error', message: errorMessage(err, marketplace.domain) });
   }
 }
 

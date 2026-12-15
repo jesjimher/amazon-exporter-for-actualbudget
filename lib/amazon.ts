@@ -1,17 +1,15 @@
 import { load, type CheerioAPI } from 'cheerio/slim';
+import { MARKETPLACES, marketplaceBase, type Marketplace } from './marketplace';
 
-const AMAZON_BASE = 'https://www.amazon.es';
-const TRANSACTIONS_URL = `${AMAZON_BASE}/cpe/yourpayments/transactions`;
-const ORDER_DETAILS_URL = `${AMAZON_BASE}/gp/css/summary/print.html`;
+const TRANSACTIONS_PATH = '/cpe/yourpayments/transactions';
+const ORDER_DETAILS_PATH = '/gp/css/summary/print.html';
 const FETCH_TIMEOUT_MS = 10_000;
 const DETAIL_CONCURRENCY = 4;
 const MAX_TRANSACTION_PAGES = 25;
 
-export const AMAZON_ORIGINS = [
-  'https://www.amazon.es/*',
-  'https://amazon.es/*',
-];
-export const AMAZON_LOGIN_URL = `${AMAZON_BASE}/gp/your-account/order-history`;
+export function amazonLoginUrl(m: Marketplace): string {
+  return `${marketplaceBase(m)}/gp/your-account/order-history`;
+}
 
 export class AmazonSessionError extends Error {}
 
@@ -22,14 +20,15 @@ export interface AmazonCharge {
   orderId: string;
   /** ISO date (YYYY-MM-DD) the charge posted */
   date: string;
-  /** Euros, positive = money out */
+  /** In the store's currency, always positive; charges and credits are
+   * returned in separate lists */
   amount: number;
   paymentMethod: string;
 }
 
 export interface AmazonItem {
   name: string;
-  /** Item price in euros (VAT included) when the invoice shows one */
+  /** Item price when the invoice shows one (VAT included in EU stores) */
   price: number | null;
 }
 
@@ -98,32 +97,71 @@ function validateSession($: CheerioAPI): void {
   }
 }
 
-// --- Locale helpers (amazon.es can be browsed in Spanish or English) ---
+// --- Locale helpers ---
 
-const MONTHS: Record<string, number> = {
-  enero: 1, febrero: 2, marzo: 3, abril: 4, mayo: 5, junio: 6, julio: 7,
-  agosto: 8, septiembre: 9, setiembre: 9, octubre: 10, noviembre: 11, diciembre: 12,
-  ene: 1, feb: 2, mar: 3, abr: 4, may: 5, jun: 6, jul: 7, ago: 8, sep: 9,
-  sept: 9, set: 9, oct: 10, nov: 11, dic: 12,
-  january: 1, february: 2, march: 3, april: 4, june: 6, july: 7, august: 8,
-  september: 9, october: 10, november: 11, december: 12,
-  jan: 1, apr: 4, aug: 8, dec: 12,
-};
+/** Languages Amazon stores are shown in. Month names come from Intl, so
+ * adding a store's language here is enough for its dates. */
+const DATE_LOCALES = ['es', 'en', 'de', 'fr', 'it', 'nl', 'pl', 'sv', 'tr', 'pt'];
 
-const MONTH_WORD = '([A-Za-zÁÉÍÓÚáéíóú]+)\\.?';
-/** "28 de junio de 2026", "28 jun. 2026", "28 June 2026", "June 28, 2026" */
-const DATE_PATTERNS: { re: RegExp; day: number; month: number; year: number }[] = [
-  { re: new RegExp(`(\\d{1,2})\\s+de\\s+${MONTH_WORD}\\s+de\\s+(\\d{4})`), day: 1, month: 2, year: 3 },
-  { re: new RegExp(`(\\d{1,2})\\s+${MONTH_WORD}\\s+(\\d{4})`), day: 1, month: 2, year: 3 },
-  { re: new RegExp(`${MONTH_WORD}\\s+(\\d{1,2}),\\s*(\\d{4})`), day: 2, month: 1, year: 3 },
+function normalizeMonth(word: string): string {
+  return word.toLowerCase().replace(/\.$/, '');
+}
+
+/** Long and short month names, both standalone ("czerwiec") and as used
+ * next to a day ("28 czerwca"), lowercase and without a trailing dot. */
+function buildMonthNames(): Record<string, number> {
+  // Variants Intl doesn't produce
+  const names: Record<string, number> = { sept: 9, setiembre: 9 };
+  for (const locale of DATE_LOCALES) {
+    for (const month of ['long', 'short'] as const) {
+      for (const withDay of [false, true]) {
+        const format = new Intl.DateTimeFormat(
+          locale,
+          withDay ? { day: 'numeric', month, timeZone: 'UTC' } : { month, timeZone: 'UTC' },
+        );
+        for (let m = 0; m < 12; m++) {
+          const part = format
+            .formatToParts(new Date(Date.UTC(2026, m, 15)))
+            .find((p) => p.type === 'month');
+          if (part) names[normalizeMonth(part.value)] ??= m + 1;
+        }
+      }
+    }
+  }
+  return names;
+}
+
+const MONTHS = buildMonthNames();
+
+const MONTH_WORD = '(\\p{L}+)\\.?';
+/** "28 de junio de 2026", "28 jun. 2026", "28. Juni 2026", "1er juin 2026",
+ * "28 czerwca 2026", "June 28, 2026", "2026年6月28日". The `month` group
+ * holds a month name, or its number when `numericMonth` is set. */
+const DATE_PATTERNS: {
+  re: RegExp;
+  day: number;
+  month: number;
+  year: number;
+  numericMonth?: boolean;
+}[] = [
+  { re: new RegExp(`(\\d{1,2})\\s+de\\s+${MONTH_WORD}\\s+de\\s+(\\d{4})`, 'u'), day: 1, month: 2, year: 3 },
+  { re: new RegExp(`(\\d{1,2})(?:\\.|er)?\\s+${MONTH_WORD}\\s+(\\d{4})`, 'u'), day: 1, month: 2, year: 3 },
+  { re: new RegExp(`${MONTH_WORD}\\s+(\\d{1,2}),\\s*(\\d{4})`, 'u'), day: 2, month: 1, year: 3 },
+  {
+    re: /(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/u,
+    day: 3,
+    month: 2,
+    year: 1,
+    numericMonth: true,
+  },
 ];
 
 /** First recognizable long date in `text`, as an ISO date. */
 export function findDate(text: string): string | null {
   let best: { index: number; iso: string } | null = null;
-  for (const { re, day, month, year } of DATE_PATTERNS) {
-    for (const m of text.matchAll(new RegExp(re.source, 'g'))) {
-      const mon = MONTHS[m[month].toLowerCase()];
+  for (const { re, day, month, year, numericMonth } of DATE_PATTERNS) {
+    for (const m of text.matchAll(new RegExp(re.source, 'gu'))) {
+      const mon = numericMonth ? Number(m[month]) : MONTHS[normalizeMonth(m[month])];
       const d = Number(m[day]);
       if (!mon || d < 1 || d > 31) continue;
       const iso = `${m[year]}-${String(mon).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
@@ -134,23 +172,41 @@ export function findDate(text: string): string | null {
   return best?.iso ?? null;
 }
 
-/** A euro amount next to its currency marker: "1.234,56 €", "EUR 49,99",
- * "€49.99" (English UI). Group 1/3 is the number, the sign is captured
- * separately so charges (-) and credits can be told apart. */
-const MONEY_PATTERN =
-  /([-−]?)\s*(?:(?:€|EUR)\s*([-−]?\d[\d.,]*)|(\d[\d.,]*)\s*(?:€|EUR))/;
+/** Currency markers of every supported store, longest first so "CA$" wins
+ * over "$". ISO codes are matched as whole words. */
+const CURRENCY_MARKERS = [
+  'R$', 'CA$', 'C$', 'MX$', 'US$', 'A$', 'AU$', 'JP¥',
+  '€', '£', '$', '¥', '￥', '₺', 'zł', 'kr', 'TL',
+]
+  .sort((a, b) => b.length - a.length)
+  .map((m) => m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+const ISO_CODES = [...new Set(MARKETPLACES.map((m) => m.currency))];
+const MARKER = `(?:${CURRENCY_MARKERS.join('|')}|\\b(?:${ISO_CODES.join('|')})(?![A-Za-z]))`;
+/** A number: "1.234,56", "1,234.56", "1234", or grouped with spaces or
+ * apostrophes ("1 234,56 zł", "1'234.50"). Never starts mid-number. */
+const NUMBER = `(?<![\\d.,])(?:\\d{1,3}(?:[ \\u00a0\\u202f'’]\\d{3})+(?:[.,]\\d{1,2})?|\\d[\\d.,]*)`;
 
-/** Parse "1.234,56" or "1,234.56" (decimal separator = the one followed by
- * exactly two trailing digits). */
+/** An amount next to its currency marker: "1.234,56 €", "EUR 49,99",
+ * "-€49.75", "£12.00", "1 234,56 zł". Group 2/3 is the number; the sign is
+ * captured separately so charges (-) and credits can be told apart. */
+const MONEY_PATTERN = new RegExp(
+  `([-−]?)\\s*(?:${MARKER}\\s*([-−]?${NUMBER})|(${NUMBER})\\s*${MARKER})`,
+);
+
+/** Parse "1.234,56", "1,234.56" or "1 234,56" (decimal separator = the one
+ * followed by exactly two trailing digits). */
 export function parseDecimal(raw: string): number | null {
-  const m = raw.match(/^(\d[\d.,]*?)(?:[.,](\d{2}))?$/);
+  const m = raw
+    .replace(/[ \u00a0\u202f'’]/g, '')
+    .match(/^(\d[\d.,]*?)(?:[.,](\d{2}))?$/);
   if (!m) return null;
   const whole = m[1].replace(/[.,]/g, '');
   const value = parseFloat(`${whole}.${m[2] ?? '00'}`);
   return Number.isFinite(value) ? value : null;
 }
 
-/** First euro amount in `text`. `negative` is true for "-12,50 €". */
+/** First amount with a currency marker in `text`. `negative` is true for
+ * "-12,50 €". */
 export function findMoney(text: string): { amount: number; negative: boolean } | null {
   const m = MONEY_PATTERN.exec(text);
   if (!m) return null;
@@ -306,6 +362,7 @@ export function buildNextPageBody($: CheerioAPI): string | null {
 }
 
 export interface FetchChargesOptions {
+  marketplace: Marketplace;
   /** Stop paginating once charges are older than this ISO date */
   sinceDate: string;
   /** Only keep charges on or before this ISO date */
@@ -315,6 +372,7 @@ export interface FetchChargesOptions {
 }
 
 export async function fetchAmazonCharges({
+  marketplace,
   sinceDate,
   untilDate,
   limit,
@@ -328,11 +386,12 @@ export async function fetchAmazonCharges({
   const allCredits: AmazonCharge[] = [];
   const captures: DebugCapture[] = [];
   let postBody: string | null = null;
+  const transactionsUrl = `${marketplaceBase(marketplace)}${TRANSACTIONS_PATH}`;
 
   for (let page = 1; page <= MAX_TRANSACTION_PAGES; page++) {
     onProgress?.(`Fetching Amazon transactions page ${page}…`);
     const fetched = await fetchPage(
-      TRANSACTIONS_URL,
+      transactionsUrl,
       postBody === null
         ? undefined
         : {
@@ -348,7 +407,7 @@ export async function fetchAmazonCharges({
     if (parsed.charges.length === 0 && parsed.credits.length === 0 && page === 1) {
       captures.push({
         orderId: '(transactions page)',
-        requestedUrl: TRANSACTIONS_URL,
+        requestedUrl: transactionsUrl,
         finalUrl: fetched.finalUrl,
         status: fetched.status,
         html: fetched.text.slice(0, 500_000),
@@ -459,9 +518,10 @@ export function parseInvoice(html: string, orderId: string): AmazonOrder | null 
 }
 
 async function fetchInvoice(
+  marketplace: Marketplace,
   orderId: string,
 ): Promise<{ order: AmazonOrder | null; capture: DebugCapture | null }> {
-  const requestedUrl = `${ORDER_DETAILS_URL}?orderID=${orderId}`;
+  const requestedUrl = `${marketplaceBase(marketplace)}${ORDER_DETAILS_PATH}?orderID=${orderId}`;
   const page = await fetchPage(requestedUrl);
   const $ = load(page.text);
   const order =
@@ -504,13 +564,14 @@ async function mapWithConcurrency<T, R>(
  * orderId → order (absent when unparseable) plus debug captures for
  * failures. */
 export async function fetchOrderDetails(
+  marketplace: Marketplace,
   orderIds: string[],
   onProgress?: (message: string) => void,
 ): Promise<{ orders: Map<string, AmazonOrder>; captures: DebugCapture[] }> {
   const unique = [...new Set(orderIds)];
   onProgress?.(`Fetching ${unique.length} order invoices…`);
   const results = await mapWithConcurrency(unique, DETAIL_CONCURRENCY, (id) =>
-    fetchInvoice(id).catch(() => ({ order: null, capture: null })),
+    fetchInvoice(marketplace, id).catch(() => ({ order: null, capture: null })),
   );
   const orders = new Map<string, AmazonOrder>();
   const captures: DebugCapture[] = [];
