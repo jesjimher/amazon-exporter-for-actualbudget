@@ -16,10 +16,24 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # Release notes are the tag's section of CHANGELOG.md ("## [x.y.z] ...").
+      - name: Extract release notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v ver="$version" '
+            index($0, "## [" ver "]") == 1 { found = 1; next }
+            found && (/^## \[/ || /^\[[^]]+\]: /) { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::No section for $version in CHANGELOG.md"
+            exit 1
+          fi
+          cat release-notes.md
       - run: npm ci
       - run: npm run smoke
       - run: npm run typecheck
       - run: npm run zip
-      - run: gh release create "$GITHUB_REF_NAME" .output/*-chrome.zip --title "$GITHUB_REF_NAME" --generate-notes
+      - run: gh release create "$GITHUB_REF_NAME" .output/*-chrome.zip --title "$GITHUB_REF_NAME" --notes-file release-notes.md
         env:
           GH_TOKEN: ${{ github.token }}

@@ -11,7 +11,7 @@ The UI, status messages, the notes written to Actual and the docs are **in Engli
 - `npm run build`: builds `.output/chrome-mv3` for loading unpacked. `npm run dev` gives auto-reload.
 - `npx tsx scripts/parse-captures.ts <actual-amazon-debug.json>`: run `parseInvoice` against real pages exported from the popup. It accepts the popup export (`{ captures, scanDebug }`) or a bare array.
 
-CI (`.github/workflows/ci.yml`) runs smoke, typecheck and build. A `v*` tag publishes the zip to a GitHub Release.
+CI (`.github/workflows/ci.yml`) runs smoke, typecheck and build. A `v*` tag publishes the zip to a GitHub Release, with that version's `CHANGELOG.md` section as notes (the release fails if the section is missing).
 
 ## Architecture
 
