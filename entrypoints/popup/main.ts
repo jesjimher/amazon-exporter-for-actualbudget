@@ -31,6 +31,8 @@ let accounts: ActualAccount[] = [];
 let actualConnected = false;
 let editingConnection = false;
 let editingSettings = false;
+let editingAmazon = false;
+let amazonError = '';
 let amazonGranted = false;
 let connectionError = '';
 /** False until the first connection attempt finishes, to avoid a flash of "set up first". */
@@ -269,43 +271,52 @@ function renderSettings(): HTMLElement | null {
 
 function renderAmazon(): HTMLElement {
   const store = marketplace();
+  if (amazonGranted && !editingAmazon) {
+    const editBtn = el('button', { textContent: 'Edit connection' });
+    editBtn.addEventListener('click', () => {
+      editingAmazon = true;
+      render();
+    });
+    return el('section', {}, [
+      el('div', {}, [
+        `Connected to ${store.domain}. `,
+        el('span', { className: 'muted' }, ['Stay signed in to it in this browser.']),
+      ]),
+      editBtn,
+    ]);
+  }
+
+  // The pick is only saved once access to that store is granted.
   const storeSelect = el('select');
   for (const m of MARKETPLACES) {
     storeSelect.append(
       el('option', { value: m.id, textContent: m.domain, selected: m.id === store.id }),
     );
   }
-  storeSelect.addEventListener('change', async () => {
-    settings.marketplace = storeSelect.value;
-    await saveSettings(settings);
-    amazonGranted = await browser.permissions.contains({
-      origins: marketplaceOrigins(marketplace()),
-    });
-    render();
-  });
-  const storeLabel = el('label', {}, ['Amazon store', storeSelect]);
-
-  if (amazonGranted) {
-    return el('section', {}, [
-      el('div', {}, [
-        'Amazon access granted. ',
-        el('span', { className: 'muted' }, [`Stay signed in to ${store.domain} in this browser.`]),
-      ]),
-      storeLabel,
-    ]);
-  }
   const connectBtn = el('button', { className: 'primary', textContent: 'Connect Amazon' });
   connectBtn.addEventListener('click', async () => {
-    amazonGranted = await browser.permissions.request({ origins: marketplaceOrigins(store) });
-    if (amazonGranted) {
-      await browser.tabs.create({ url: amazonLoginUrl(store) });
+    const picked = getMarketplace(storeSelect.value);
+    // Must run first, inside the click's user gesture.
+    const granted = await browser.permissions.request({ origins: marketplaceOrigins(picked) });
+    if (!granted) {
+      amazonError = `Cannot read your orders without access to ${picked.domain}.`;
+      render();
+      return;
     }
+    amazonError = '';
+    const changed = picked.id !== settings.marketplace || !amazonGranted;
+    settings.marketplace = picked.id;
+    await saveSettings(settings);
+    amazonGranted = true;
+    editingAmazon = false;
     render();
+    if (changed) await browser.tabs.create({ url: amazonLoginUrl(picked) });
   });
   return el('section', {}, [
-    el('div', {}, [`Grant access to read your ${store.domain} order history.`]),
-    storeLabel,
+    el('div', {}, ['Pick your Amazon store and grant access to read its order history.']),
+    el('label', {}, ['Amazon store', storeSelect]),
     connectBtn,
+    ...(amazonError ? [el('div', { className: 'status error' }, [amazonError])] : []),
   ]);
 }
 
