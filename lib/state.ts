@@ -70,7 +70,7 @@ export const DEFAULT_STATE: SyncState = {
 };
 
 const SETTINGS_KEY = 'settings';
-const STATE_KEY = 'syncState';
+export const STATE_KEY = 'syncState';
 
 export async function getSettings(): Promise<Settings> {
   const stored = await browser.storage.local.get(SETTINGS_KEY);
@@ -93,6 +93,12 @@ export async function saveSettings(settings: Settings): Promise<void> {
 export async function getState(): Promise<SyncState> {
   const stored = await browser.storage.local.get(STATE_KEY);
   return { ...DEFAULT_STATE, ...(stored[STATE_KEY] ?? {}) };
+}
+
+/** Matched transactions from the last scan that haven't been applied yet. */
+export function pendingCount(state: SyncState): number {
+  const applied = new Set(state.appliedTxnIds);
+  return state.proposals.filter((p) => !applied.has(p.txnId)).length;
 }
 
 export async function setState(patch: Partial<SyncState>): Promise<SyncState> {

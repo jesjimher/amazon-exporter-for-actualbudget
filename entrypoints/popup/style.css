@@ -57,6 +57,10 @@ select {
   flex: 1;
 }
 
+.row.actions {
+  justify-content: center;
+}
+
 button {
   font: inherit;
   font-weight: 600;

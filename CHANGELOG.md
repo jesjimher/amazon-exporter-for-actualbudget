@@ -1,0 +1,41 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.2.0] - 2026-12-15
+
+### Added
+
+- Toolbar badge with the number of pending transactions.
+
+### Changed
+
+- Reordering of screen controls for better usability.
+- New extension icon.
+
+### Fixed
+
+- Truncated refund notes keep the original category.
+
+## [0.1.1] - 2026-11-17
+
+First version of this fork of
+[amazon-exporter-for-ynab](https://github.com/jparavisini/amazon-exporter-for-ynab),
+for Actual Budget and amazon.es.
+
+### Added
+
+- Match amazon.es charges and refunds to Actual transactions.
+- Item-name notes, refund attribution and per-item splits.
+- Spanish and English amazon.es pages.
+- Dry-run scans; nothing is written until Apply.
+- Debug data export.
+
+[Unreleased]: https://github.com/jesjimher/amazon-exporter-for-actualbudget/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jesjimher/amazon-exporter-for-actualbudget/compare/v0.1.1...v0.2.0
+[0.1.1]: https://github.com/jesjimher/amazon-exporter-for-actualbudget/releases/tag/v0.1.1

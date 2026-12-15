@@ -25,8 +25,11 @@ let state: SyncState;
 let accounts: ActualAccount[] = [];
 let actualConnected = false;
 let editingConnection = false;
+let editingSettings = false;
 let amazonGranted = false;
 let connectionError = '';
+/** False until the first connection attempt finishes, to avoid a flash of "set up first". */
+let connectionChecked = false;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -141,8 +144,32 @@ function renderConnection(): HTMLElement {
   ]);
 }
 
+function settingsSummary(): string {
+  const n = settings.accountIds.filter((id) => accounts.some((a) => a.id === id)).length;
+  return [
+    `${n} account${n === 1 ? '' : 's'}`,
+    settings.year === null ? 'recent orders' : `orders from ${settings.year}`,
+    `max ${settings.orderLimit}`,
+    settings.splitsEnabled ? 'splits on' : 'splits off',
+  ].join(' · ');
+}
+
 function renderSettings(): HTMLElement | null {
   if (!actualConnected) return null;
+
+  // Collapsed by default, like the connection box. Without any account picked
+  // a scan can't run, so stay open until one is.
+  if (!editingSettings && settings.accountIds.length > 0) {
+    const settingsBtn = el('button', { textContent: 'Settings' });
+    settingsBtn.addEventListener('click', () => {
+      editingSettings = true;
+      render();
+    });
+    return el('section', {}, [
+      el('div', { className: 'muted' }, [settingsSummary()]),
+      settingsBtn,
+    ]);
+  }
 
   const accountList = el('div', { className: 'accounts' });
   for (const a of accounts) {
@@ -200,6 +227,15 @@ function renderSettings(): HTMLElement | null {
     await saveSettings(settings);
   });
 
+  const doneBtn = el('button', {
+    textContent: 'Done',
+    disabled: settings.accountIds.length === 0,
+  });
+  doneBtn.addEventListener('click', () => {
+    editingSettings = false;
+    render();
+  });
+
   return el('section', {}, [
     el('label', {}, ['Accounts where Amazon charges show up', accountList]),
     el('div', { className: 'row' }, [
@@ -210,6 +246,7 @@ function renderSettings(): HTMLElement | null {
       splitsBox,
       'Split multi-item orders per item',
     ]),
+    doneBtn,
   ]);
 }
 
@@ -240,10 +277,23 @@ function renderSync(): HTMLElement {
   const busy = state.status === 'scanning' || state.status === 'applying';
   const ready = amazonGranted && actualConnected && settings.accountIds.length > 0;
 
+  if (!ready) {
+    if (!connectionChecked) {
+      return el('section', {}, [el('div', { className: 'muted' }, ['Connecting to Actual…'])]);
+    }
+    const missing: string[] = [];
+    if (!actualConnected) missing.push('connect to Actual');
+    else if (settings.accountIds.length === 0) missing.push('pick at least one account');
+    if (!amazonGranted) missing.push('grant Amazon access');
+    return el('section', {}, [
+      el('div', {}, [`Before scanning, ${missing.join(' and ')} below.`]),
+    ]);
+  }
+
   const scanBtn = el('button', {
     className: 'primary',
     textContent: busy ? 'Working…' : 'Scan (dry run)',
-    disabled: busy || !ready,
+    disabled: busy,
   });
   scanBtn.addEventListener('click', () => {
     void browser.runtime.sendMessage({ type: 'scan' });
@@ -261,7 +311,7 @@ function renderSync(): HTMLElement {
     });
   });
 
-  const children: (Node | string)[] = [el('div', { className: 'row' }, [scanBtn, applyBtn])];
+  const children: (Node | string)[] = [el('div', { className: 'row actions' }, [scanBtn, applyBtn])];
 
   if (state.message) {
     children.push(
@@ -279,22 +329,6 @@ function renderSync(): HTMLElement {
     if (digitalSkipped) parts.push(`${digitalSkipped} digital orders skipped`);
     if (invoicesUnparsed) parts.push(`${invoicesUnparsed} invoices could not be parsed`);
     children.push(el('div', { className: 'muted' }, [parts.join(' · ')]));
-  }
-
-  if (state.debugCaptures.length > 0 || state.scanDebug) {
-    const exportBtn = el('button', { textContent: 'Export scan debug data' });
-    exportBtn.addEventListener('click', () => {
-      const payload = { captures: state.debugCaptures, scanDebug: state.scanDebug };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], {
-        type: 'application/json',
-      });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = 'actual-amazon-debug.json';
-      a.click();
-      URL.revokeObjectURL(a.href);
-    });
-    children.push(exportBtn);
   }
 
   if (state.scanDebug) {
@@ -356,6 +390,29 @@ function renderSync(): HTMLElement {
   return el('section', {}, children);
 }
 
+function renderDebug(): HTMLElement | null {
+  if (state.debugCaptures.length === 0 && !state.scanDebug) return null;
+  const exportBtn = el('button', { textContent: 'Export scan debug data' });
+  exportBtn.addEventListener('click', () => {
+    const payload = { captures: state.debugCaptures, scanDebug: state.scanDebug };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'actual-amazon-debug.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+  return el('section', {}, [
+    el('div', {}, [
+      'Debug ',
+      el('span', { className: 'muted' }, ['· for reporting parser problems']),
+    ]),
+    exportBtn,
+  ]);
+}
+
 function renderFooter(): HTMLElement {
   return el('footer', { className: 'muted' }, [
     el('div', {}, [
@@ -368,10 +425,11 @@ function renderFooter(): HTMLElement {
 function render(): void {
   const sections = [
     el('h1', { textContent: 'Amazon Exporter for Actual Budget' }),
-    renderConnection(),
-    renderSettings(),
-    renderAmazon(),
     renderSync(),
+    renderConnection(),
+    renderAmazon(),
+    renderSettings(),
+    renderDebug(),
     renderFooter(),
   ].filter((x): x is HTMLElement => x !== null);
   app.replaceChildren(...sections);
@@ -392,5 +450,6 @@ browser.storage.onChanged.addListener(async (changes, area) => {
   ]);
   render();
   await loadAccounts();
+  connectionChecked = true;
   render();
 })();

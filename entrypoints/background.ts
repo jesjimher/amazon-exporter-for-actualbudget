@@ -20,8 +20,12 @@ import {
   actualConfig,
   getSettings,
   getState,
+  pendingCount,
   setState,
+  STATE_KEY,
+  DEFAULT_STATE,
   type Message,
+  type SyncState,
 } from '@/lib/state';
 import {
   ActualAuthError,
@@ -220,7 +224,35 @@ async function runApply(txnIds: string[]): Promise<void> {
   });
 }
 
+/**
+ * Toolbar badge: number of matched transactions still waiting to be written
+ * to Actual, "…" while working and "!" after an error.
+ */
+async function updateBadge(state: SyncState): Promise<void> {
+  let text = '';
+  let color = '#2f6fdf';
+  if (state.status === 'scanning' || state.status === 'applying') {
+    text = '…';
+    color = '#888888';
+  } else if (state.status === 'error') {
+    text = '!';
+    color = '#d93025';
+  } else {
+    const pending = pendingCount(state);
+    text = pending > 0 ? (pending > 99 ? '99+' : String(pending)) : '';
+  }
+  await browser.action.setBadgeBackgroundColor({ color });
+  await browser.action.setBadgeText({ text });
+}
+
 export default defineBackground(() => {
+  void getState().then(updateBadge);
+  browser.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !(STATE_KEY in changes)) return;
+    const next = changes[STATE_KEY].newValue as Partial<SyncState> | undefined;
+    void updateBadge({ ...DEFAULT_STATE, ...(next ?? {}) });
+  });
+
   browser.runtime.onMessage.addListener((message: Message) => {
     if (message.type === 'scan') {
       void runScan();
