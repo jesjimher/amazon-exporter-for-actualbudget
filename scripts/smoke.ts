@@ -7,6 +7,7 @@ import {
   findDate,
   findMoney,
   parseInvoice,
+  parseTransactionKey,
   parseTransactionsPage,
 } from '../lib/amazon';
 import {
@@ -89,6 +90,81 @@ check(
   page.charges[1],
 );
 check('thousands separator', page.charges[1]?.amount === 1027.39, page.charges[1]);
+
+// --- parseTransactionsPage: __NEXT_DATA__ JSON (shape captured Dec 2026) ---
+
+const nextDataTxns = [
+  {
+    // Spanish UI, yet the formatted amount comes in English format
+    formattedAmount: '-€49.75',
+    formattedDate: '15 de diciembre de 2026',
+    orderData: [
+      {
+        orderDisplayString: 'Pedido n.° 171-1111111-1111111',
+        orderDetailsUrl: 'https://www.amazon.es/gp/css/summary/edit.html?orderID=171-1111111-1111111',
+      },
+    ],
+    statusInfo: { status: 'Approved', label: 'Cobrado', amountDetailsStatusType: 'Charge' },
+    transactionKey: 'charge|EUR|49.75|171-1111111-1111111',
+    paymentMethodDisplayStringData: {
+      paymentMethodName: 'ING Débito',
+      paymentMethodNumber: { prefix: '••••', lastDigits: '1234' },
+    },
+  },
+  {
+    formattedAmount: '+€14.53',
+    formattedDate: '14 de diciembre de 2026',
+    orderData: [{ orderDisplayString: 'Pedido n.° 405-2222222-2222222' }],
+    statusInfo: { status: 'Approved', label: 'Reembolsado', amountDetailsStatusType: 'Refund' },
+    transactionKey: 'refund|EUR|14.530000000000001|405-2222222-2222222',
+  },
+  {
+    // Unknown display format and no status: the key alone must be enough
+    formattedAmount: '14,53 zł',
+    formattedDate: '13 de diciembre de 2026',
+    transactionKey: 'refund|PLN|14.53|406-3333333-3333333',
+  },
+];
+const jsonPage = parseTransactionsPage(
+  load(
+    `<html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+      props: {
+        pageProps: {
+          state: {
+            transactionResponseState: {
+              visibleTransactionResponse: { transactionList: nextDataTxns },
+            },
+          },
+        },
+      },
+    })}</script></body></html>`,
+  ),
+);
+check(
+  'json charge from transactionKey',
+  jsonPage.charges.length === 1 &&
+    jsonPage.charges[0].orderId === '171-1111111-1111111' &&
+    jsonPage.charges[0].amount === 49.75 &&
+    jsonPage.charges[0].date === '2026-12-15' &&
+    jsonPage.charges[0].paymentMethod === 'ING Débito ****1234',
+  jsonPage.charges,
+);
+check(
+  'json refunds: float noise rounded, kind from key when no status',
+  jsonPage.credits.length === 2 &&
+    jsonPage.credits[0].amount === 14.53 &&
+    jsonPage.credits[1].orderId === '406-3333333-3333333' &&
+    jsonPage.credits[1].amount === 14.53,
+  jsonPage.credits,
+);
+check(
+  'transactionKey parse',
+  JSON.stringify(parseTransactionKey('charge|GBP|1234.5|D01-1234567-1234567')) ===
+    JSON.stringify({ kind: 'charge', currency: 'GBP', amount: 1234.5, orderId: 'D01-1234567-1234567' }) &&
+    parseTransactionKey('charge|EUR||171-1111111-1111111') === null &&
+    parseTransactionKey('garbage') === null &&
+    parseTransactionKey(undefined) === null,
+);
 
 // --- locale helpers ---
 
@@ -177,6 +253,41 @@ check(
   'modern item',
   modern?.items[0]?.name === 'Bolsas de vacío para ropa, pack de 15',
   modern?.items,
+);
+
+// Modern page in a language with no known labels (German): total from the
+// charge summary's bold row, no date required.
+const germanHtml = `
+<html><body>
+  <div data-component="orderDate"><span>28. Juni 2026</span></div>
+  <div data-component="itemTitle"><a href="/dp/B000000000">Vakuumbeutel, 15er-Pack</a></div>
+  <div data-component="unitPrice"><span>24,99 €</span></div>
+  <div data-component="chargeSummary">
+    <div class="a-row od-line-item-row"><span>Zwischensumme:</span><span>24,99 €</span></div>
+    <div class="a-row od-line-item-row"><span>Verpackung &amp; Versand:</span><span>3,99 €</span></div>
+    <div class="a-row od-line-item-row">
+      <span class="a-text-bold"><span>Gesamtsumme:</span></span>
+      <span class="a-text-bold">28,98 €</span>
+    </div>
+  </div>
+</body></html>`;
+const german = parseInvoice(germanHtml, '302-4444444-4444444');
+check(
+  'unknown-language invoice: structural total',
+  german?.total === 28.98 && german.items[0]?.price === 24.99,
+  german,
+);
+check('invoice date is optional', german !== null && german.date === null, german?.date);
+check(
+  'no order date: no amount fallback for the original purchase',
+  german !== null &&
+    findOriginalTransaction(german, [
+      {
+        id: 'x', account: 'acc1', date: '2026-06-29', amount: -2898, payee: 'p',
+        payee_name: 'Amazon', imported_payee: null, notes: null, category: null,
+        category_name: null, cleared: true,
+      },
+    ]) === null,
 );
 
 const garbage = parseInvoice('<html><body><h2>Lo sentimos</h2></body></html>', 'x');

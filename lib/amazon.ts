@@ -35,7 +35,9 @@ export interface AmazonItem {
 
 export interface AmazonOrder {
   id: string;
-  date: string;
+  /** Order date, null when the invoice doesn't show a recognizable one. Only
+   * used to find a refund's original purchase by amount. */
+  date: string | null;
   total: number;
   items: AmazonItem[];
 }
@@ -179,13 +181,34 @@ export function parseTransactionsPage($: CheerioAPI): {
 }
 
 interface TransactionJson {
+  /** Machine-readable, locale-independent: "charge|EUR|49.75|171-…" or
+   * "refund|EUR|14.530000000000001|405-…" (the amount can carry float noise) */
+  transactionKey?: string;
   formattedAmount?: string;
   formattedDate?: string;
-  orderData?: { orderDisplayString?: string }[];
+  orderData?: { orderDisplayString?: string; orderDetailsUrl?: string }[];
   statusInfo?: { amountDetailsStatusType?: string };
   paymentMethodDisplayStringData?: {
     paymentMethodName?: string;
     paymentMethodNumber?: { lastDigits?: string };
+  };
+}
+
+/** Split "kind|CURRENCY|amount|orderId". The amount is rounded to cents
+ * because Amazon serializes it as a raw float. */
+export function parseTransactionKey(
+  key: string | undefined,
+): { kind: string; currency: string; amount: number; orderId: string } | null {
+  const parts = key?.split('|');
+  if (!parts || parts.length < 4) return null;
+  const orderId = key!.match(ORDER_ID_PATTERN)?.[1];
+  const value = Number(parts[2]);
+  if (!orderId || parts[2].trim() === '' || !Number.isFinite(value)) return null;
+  return {
+    kind: parts[0].toLowerCase(),
+    currency: parts[1].toUpperCase(),
+    amount: Math.round(Math.abs(value) * 100) / 100,
+    orderId,
   };
 }
 
@@ -199,13 +222,23 @@ function parseTransactionsJson(nextData: string): {
     JSON.parse(nextData)?.props?.pageProps?.state?.transactionResponseState
       ?.visibleTransactionResponse?.transactionList ?? [];
   for (const t of list) {
-    const amount = t.formattedAmount ? findMoney(t.formattedAmount)?.amount : undefined;
+    // Prefer the locale-independent transactionKey; the formatted strings
+    // follow the UI language (and "-€49.75" shows up even in the Spanish UI).
+    const key = parseTransactionKey(t.transactionKey);
+    const amount =
+      key?.amount ?? (t.formattedAmount ? findMoney(t.formattedAmount)?.amount : undefined);
     const date = t.formattedDate ? findDate(t.formattedDate) : null;
-    const orderId = t.orderData?.[0]?.orderDisplayString?.match(ORDER_ID_PATTERN)?.[1];
+    const orderId =
+      key?.orderId ??
+      t.orderData?.[0]?.orderDetailsUrl?.match(ORDER_ID_PATTERN)?.[1] ??
+      t.orderData?.[0]?.orderDisplayString?.match(ORDER_ID_PATTERN)?.[1];
     if (amount === undefined || !date || !orderId) continue;
+    const isRefund = t.statusInfo?.amountDetailsStatusType
+      ? t.statusInfo.amountDetailsStatusType === 'Refund'
+      : key?.kind === 'refund';
     const card = t.paymentMethodDisplayStringData;
     const digits = card?.paymentMethodNumber?.lastDigits;
-    (t.statusInfo?.amountDetailsStatusType === 'Refund' ? credits : charges).push({
+    (isRefund ? credits : charges).push({
       orderId,
       date,
       amount,
@@ -360,12 +393,12 @@ export function parseInvoice(html: string, orderId: string): AmazonOrder | null 
   const $ = load(html);
   const text = $('body').text().replace(/\s+/g, ' ');
 
+  // The date is optional: it only helps find a refund's original purchase.
   let date = findDate($('[data-component="orderDate"]').first().text());
   if (!date) {
     const label = ORDER_DATE_LABEL.exec(text);
     if (label) date = findDate(text.slice(label.index, label.index + 80));
   }
-  if (!date) return null;
 
   let total: number | null = null;
   for (const label of TOTAL_LABELS) {
@@ -373,6 +406,15 @@ export function parseInvoice(html: string, orderId: string): AmazonOrder | null 
     if (!m) continue;
     total = findMoney(text.slice(m.index + m[0].length, m.index + m[0].length + 40))?.amount ?? null;
     if (total !== null) break;
+  }
+  // Labels in other languages: on the modern page the grand total is the
+  // last bold amount of the charge summary.
+  if (total === null) {
+    const bold = $('[data-component="chargeSummary"] .a-text-bold')
+      .map((_, el) => findMoney($(el).text().replace(/\s+/g, ' '))?.amount ?? null)
+      .get()
+      .filter((v): v is number => v !== null);
+    total = bold.at(-1) ?? null;
   }
   if (total === null || total < 0) return null;
 

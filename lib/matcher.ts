@@ -194,7 +194,7 @@ export function matchRefunds(
 /** Find the Actual transaction for the original purchase of an order, to
  * recover its category for refund notes. Prefers notes containing the order
  * ID (notes we write include it); falls back to exact order-total amount
- * near the order date. */
+ * near the order date, when the invoice showed one. */
 export function findOriginalTransaction(
   order: AmazonOrder,
   transactions: ActualTransaction[],
@@ -204,18 +204,20 @@ export function findOriginalTransaction(
   const byNotes = outflows.find((t) => t.notes?.includes(order.id));
   if (byNotes) return byNotes;
 
+  const orderDate = order.date;
+  if (!orderDate) return null;
   const wantAmount = eurosToOutflowCents(order.total);
   const byAmount = outflows
     .filter((t) => {
       if (t.amount !== wantAmount) return false;
       if (!isAmazonPayee(t)) return false;
-      const diff = daysBetween(order.date, t.date);
+      const diff = daysBetween(orderDate, t.date);
       return diff >= -1 && diff <= maxDaysAfterCharge;
     })
     .sort(
       (a, b) =>
-        Math.abs(daysBetween(order.date, a.date)) -
-        Math.abs(daysBetween(order.date, b.date)),
+        Math.abs(daysBetween(orderDate, a.date)) -
+        Math.abs(daysBetween(orderDate, b.date)),
     );
   return byAmount[0] ?? null;
 }
