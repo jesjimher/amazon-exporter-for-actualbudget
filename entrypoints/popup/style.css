@@ -179,9 +179,12 @@ button.link {
   white-space: nowrap;
 }
 
-/* Opened in a tab: use more room than the 420px popup. */
+/* Opened in a tab: use more room than the 420px popup, and scale everything
+   up like Ctrl-+ three times (150%), since the popup's px sizes read small on a
+   full page. `zoom` also scales max-width and margins, so 640px ends up 960px. */
 body.tab {
   width: auto;
   max-width: 640px;
   margin: 24px auto;
+  zoom: 1.5;
 }
