@@ -17,6 +17,8 @@ All storage is the extension's local browser storage on your device:
 - Your selected Amazon store, accounts and scan settings
 - The results of the latest scan, including proposed notes and, for debugging, the raw HTML of Amazon pages that failed to parse
 
+Connection details you have typed but not saved yet are kept in the extension's session storage, which lives in memory and is cleared when the browser quits.
+
 Nothing is stored anywhere else.
 
 ## Where data is sent

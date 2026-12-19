@@ -162,3 +162,26 @@ label.check {
   display: flex;
   gap: 12px;
 }
+
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+button.link {
+  border: none;
+  padding: 0;
+  font-weight: normal;
+  text-decoration: underline;
+  opacity: 0.8;
+  white-space: nowrap;
+}
+
+/* Opened in a tab: use more room than the 420px popup. */
+body.tab {
+  width: auto;
+  max-width: 640px;
+  margin: 24px auto;
+}

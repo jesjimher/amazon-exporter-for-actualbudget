@@ -50,7 +50,7 @@ Alternatively, download the `-chrome.zip` from the Releases page (built when a `
 
 ## Setup
 
-In the popup:
+In the popup (or click "Open in a tab ↗" to do it in a tab, which stays open while you switch windows to copy keys and IDs; the popup also remembers unsaved fields if it closes):
 
 1. Enter the **actual-http-api URL** (e.g. `https://actual-api.example.com` or `http://192.168.1.10:5007`), the **API key**, the budget's **Sync ID** (in Actual: Settings → Show advanced settings → Sync ID) and, if the budget uses end-to-end encryption, its **encryption password**. Click "Save and connect". Chrome asks for permission to reach that server.
 2. Tick the **accounts** where Amazon charges show up (cards, checking account…).

@@ -39,6 +39,38 @@ let connectionError = '';
 /** False until the first connection attempt finishes, to avoid a flash of "set up first". */
 let connectionChecked = false;
 
+/** Same page, opened in a tab (`?tab`) instead of the toolbar popup. */
+const inTab = new URLSearchParams(location.search).has('tab');
+if (inTab) document.body.classList.add('tab');
+
+/**
+ * Connection fields typed but not saved yet. The popup closes as soon as it
+ * loses focus (e.g. to copy the API key from elsewhere), so they're kept in
+ * session storage: in memory only, cleared when the browser quits.
+ */
+type ConnectionDraft = Pick<
+  Settings,
+  'actualUrl' | 'apiKey' | 'budgetSyncId' | 'encryptionPassword'
+>;
+const DRAFT_KEY = 'connectionDraft';
+let draft: ConnectionDraft | null = null;
+
+async function loadDraft(): Promise<void> {
+  const stored = await browser.storage.session.get(DRAFT_KEY);
+  draft = (stored[DRAFT_KEY] as ConnectionDraft | undefined) ?? null;
+  if (draft) editingConnection = true;
+}
+
+function saveDraft(next: ConnectionDraft): void {
+  draft = next;
+  void browser.storage.session.set({ [DRAFT_KEY]: next });
+}
+
+function clearDraft(): void {
+  draft = null;
+  void browser.storage.session.remove(DRAFT_KEY);
+}
+
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   props: Partial<HTMLElementTagNameMap[K]> & { className?: string } = {},
@@ -109,24 +141,41 @@ function renderConnection(): HTMLElement {
     ]);
   }
 
+  const values: ConnectionDraft = draft ?? {
+    actualUrl: settings.actualUrl,
+    apiKey: settings.apiKey,
+    budgetSyncId: settings.budgetSyncId,
+    encryptionPassword: settings.encryptionPassword,
+  };
   const [urlLabel, urlInput] = textField(
     'actual-http-api URL',
-    settings.actualUrl,
+    values.actualUrl,
     'url',
     'https://actual-api.example.com',
   );
-  const [keyLabel, keyInput] = textField('API key', settings.apiKey, 'password');
+  const [keyLabel, keyInput] = textField('API key', values.apiKey, 'password');
   const [syncLabel, syncInput] = textField(
     'Budget Sync ID',
-    settings.budgetSyncId,
+    values.budgetSyncId,
     'text',
     'Actual → Settings → Advanced',
   );
   const [pwLabel, pwInput] = textField(
     'Encryption password (optional)',
-    settings.encryptionPassword,
+    values.encryptionPassword,
     'password',
   );
+
+  for (const input of [urlInput, keyInput, syncInput, pwInput]) {
+    input.addEventListener('input', () =>
+      saveDraft({
+        actualUrl: urlInput.value,
+        apiKey: keyInput.value,
+        budgetSyncId: syncInput.value,
+        encryptionPassword: pwInput.value,
+      }),
+    );
+  }
 
   const saveBtn = el('button', { className: 'primary', textContent: 'Save and connect' });
   saveBtn.addEventListener('click', async () => {
@@ -148,6 +197,7 @@ function renderConnection(): HTMLElement {
     settings.budgetSyncId = syncInput.value.trim();
     settings.encryptionPassword = pwInput.value;
     await saveSettings(settings);
+    clearDraft();
     await loadAccounts();
     if (actualConnected) editingConnection = false;
     render();
@@ -483,9 +533,21 @@ function renderFooter(): HTMLElement {
   ]);
 }
 
+function renderHeader(): HTMLElement {
+  const title = el('h1', { textContent: 'Amazon Exporter for Actual Budget' });
+  if (inTab) return title;
+  // A tab stays open while you switch windows to copy keys and IDs.
+  const tabBtn = el('button', { className: 'link', textContent: 'Open in a tab ↗' });
+  tabBtn.addEventListener('click', async () => {
+    await browser.tabs.create({ url: browser.runtime.getURL('/popup.html?tab') });
+    window.close();
+  });
+  return el('header', {}, [title, tabBtn]);
+}
+
 function render(): void {
   const sections = [
-    el('h1', { textContent: 'Amazon Exporter for Actual Budget' }),
+    renderHeader(),
     renderSync(),
     renderConnection(),
     renderAmazon(),
@@ -504,7 +566,7 @@ browser.storage.onChanged.addListener(async (changes, area) => {
 });
 
 (async () => {
-  [settings, state] = await Promise.all([getSettings(), getState()]);
+  [settings, state] = await Promise.all([getSettings(), getState(), loadDraft()]);
   amazonGranted = await browser.permissions.contains({
     origins: marketplaceOrigins(marketplace()),
   });

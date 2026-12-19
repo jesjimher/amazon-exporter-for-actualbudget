@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Optional Ko-fi donation link in the popup footer and the README.
 - `THIRD_PARTY_LICENSES.txt` in the build, with the licenses of the bundled npm packages.
+- "Open in a tab" link in the popup
+
+### Fixed
+
+- Connection fields typed in the popup are no longer lost when it closes before "Save and connect".
 
 ## [0.3.0] - 2026-12-15
 
